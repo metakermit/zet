@@ -27,6 +27,9 @@ from . import store as stores
 from .geo import DenseShape, locate_stops_on_shape, to_metric, to_wgs84
 
 DEFAULT_URL = "https://www.zet.hr/gtfs-scheduled/latest"
+# Share of a day's realtime trips a feed must know to be taken at once, and to be used at all.
+GOOD_MATCH = 0.9
+MIN_MATCH = 0.5
 
 
 def _read(z, name, **kw):
@@ -172,12 +175,33 @@ def versions(store):
     return sorted(out, key=lambda m: (m["feed_start_date"], m["feed_version"]))
 
 
-def version_for(store, service_date: str):
-    """Newest loaded feed whose validity covers service_date (YYYYMMDD)."""
-    valid = [m for m in versions(store) if m["feed_start_date"] <= service_date <= m["feed_end_date"]]
-    if not valid:
-        raise SystemExit(f"no static GTFS loaded that covers {service_date}; run python -m analytics.static_gtfs")
-    return valid[-1]["feed_version"]
+def version_for(store, service_date: str, trip_ids):
+    """The loaded feed that service_date (YYYYMMDD) ran on: the one that knows its realtime trip ids.
+
+    Normally that's the newest feed whose validity covers the date. ZET sometimes
+    switches trip ids a day before the new feed's start date, or publishes a feed
+    late (8 December 2026 ran on ids that only feed 000399, valid from the 9th,
+    has), so fall back to whichever feed matches best.
+    """
+    trip_ids = set(trip_ids)
+    loaded = versions(store)
+    valid = [m for m in loaded if m["feed_start_date"] <= service_date <= m["feed_end_date"]]
+    others = [m for m in loaded if m not in valid]
+    best, best_share = None, 0.0
+    # Newest valid feed first, then the other feeds, nearest start date first.
+    distance = lambda m: abs(datetime.strptime(m["feed_start_date"], "%Y%m%d") - datetime.strptime(service_date, "%Y%m%d"))
+    for m in valid[::-1] + sorted(others, key=distance):
+        known = stores.read_parquet(store, f"gtfs/{m['feed_version']}/trips.parquet", columns=["trip_id"])["trip_id"]
+        share = len(trip_ids.intersection(known)) / max(len(trip_ids), 1)
+        if share >= GOOD_MATCH:
+            return m["feed_version"]
+        if share > best_share:
+            best, best_share = m["feed_version"], share
+    if best_share < MIN_MATCH:
+        raise RuntimeError(f"no loaded static GTFS matches the trips of {service_date} "
+                           f"(best: {best}, {best_share:.0%} of {len(trip_ids)} trips)")
+    print(f"warning: static feed {best} knows only {best_share:.0%} of the trips of {service_date}")
+    return best
 
 
 def main():
@@ -186,7 +210,10 @@ def main():
     ap.add_argument("--url", default=DEFAULT_URL)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
-    data = Path(args.zip).read_bytes() if args.zip else download(args.url)
+    try:
+        data = Path(args.zip).read_bytes() if args.zip else download(args.url)
+    except OSError as e:
+        raise SystemExit(f"static GTFS download failed: {e}")
     store = stores.from_env()
     print(f"store: {store.description}")
     build(data, store, force=args.force)

@@ -7,21 +7,35 @@ import { promisify } from 'util';
 import { gzip as gzipCb } from 'zlib';
 import ZagrebGTFSClient from '../src/index.js';
 import { createArchive, snapshotKey } from '../src/archive.js';
+import { UploadQueue } from '../src/upload-queue.js';
 
 const gzip = promisify(gzipCb);
 
 const FEED_URL = process.env.GTFS_REALTIME_URL || 'https://www.zet.hr/gtfs-rt-protobuf';
 const POLL_INTERVAL_MS = parseInt(process.env.INGEST_POLL_INTERVAL_MS || '10000', 10);
 const FETCH_TIMEOUT_MS = parseInt(process.env.INGEST_FETCH_TIMEOUT_MS || '8000', 10);
+const UPLOAD_TIMEOUT_MS = parseInt(process.env.INGEST_UPLOAD_TIMEOUT_MS || '15000', 10);
+// Must stay below maxShutdownDelaySeconds in render.yaml (60 s).
+const SHUTDOWN_TIMEOUT_MS = parseInt(process.env.INGEST_SHUTDOWN_TIMEOUT_MS || '50000', 10);
 const STATS_INTERVAL_MS = parseInt(process.env.INGEST_STATS_INTERVAL_MS || '60000', 10);
 const ARCHIVE_PREFIX = process.env.ARCHIVE_PREFIX || 'raw';
 // Snapshots kept in memory while the archive is unreachable (~1 h at 10 s).
 const MAX_PENDING = parseInt(process.env.INGEST_MAX_PENDING || '360', 10);
 
-const archive = createArchive();
+// The upload queue does the retrying.
+const archive = createArchive(process.env, { timeoutMs: UPLOAD_TIMEOUT_MS, retries: 0 });
 const client = new ZagrebGTFSClient();
 
-const pending = [];
+const uploads = new UploadQueue({
+    put: (key, body) => archive.put(key, body),
+    maxPending: MAX_PENDING,
+    onArchived: () => { stats.archived++; },
+    onDropped: () => { stats.dropped++; },
+    onError: (error) => {
+        stats.writeErrors++;
+        log(`archive write failed, ${uploads.size} pending: ${error.message}`);
+    },
+});
 let lastHash = null;
 let lastFeedTimestamp = null;
 let stopping = false;
@@ -31,7 +45,7 @@ let inFlight = null;
 // Reset after every stats log line.
 let stats = newStats();
 function newStats() {
-    return { polls: 0, archived: 0, unchanged: 0, fetchErrors: 0, writeErrors: 0, dropped: 0, feedIntervals: [] };
+    return { polls: 0, skippedPolls: 0, archived: 0, unchanged: 0, fetchErrors: 0, writeErrors: 0, dropped: 0, feedIntervals: [] };
 }
 
 function log(message, extra) {
@@ -45,21 +59,6 @@ async function fetchFeed() {
         throw new Error(`HTTP ${response.status}`);
     }
     return Buffer.from(await response.arrayBuffer());
-}
-
-async function flushPending() {
-    while (pending.length) {
-        const { key, body } = pending[0];
-        try {
-            await archive.put(key, body);
-        } catch (error) {
-            stats.writeErrors++;
-            log(`archive write failed, ${pending.length} pending: ${error.message}`);
-            return;
-        }
-        pending.shift();
-        stats.archived++;
-    }
 }
 
 async function poll() {
@@ -89,14 +88,8 @@ async function poll() {
         }
         lastFeedTimestamp = feedTimestamp;
 
-        pending.push({ key: snapshotKey(fetchedAt, ARCHIVE_PREFIX), body: await gzip(bytes) });
-        if (pending.length > MAX_PENDING) {
-            pending.shift();
-            stats.dropped++;
-        }
+        uploads.push({ key: snapshotKey(fetchedAt, ARCHIVE_PREFIX), body: await gzip(bytes) });
     }
-
-    await flushPending();
 }
 
 function logStats() {
@@ -105,7 +98,7 @@ function logStats() {
     log('stats', {
         ...stats,
         feedIntervals: undefined,
-        pending: pending.length,
+        pending: uploads.size,
         feedAgeS,
         // How often ZET actually refreshes the feed (open question in PLAN.md).
         feedIntervalMedianS: intervals.length ? intervals[Math.floor(intervals.length / 2)] : null,
@@ -114,15 +107,19 @@ function logStats() {
 }
 
 async function loop() {
-    const start = Date.now();
+    // Monotonic clock, so system clock adjustments can't stall or bunch up polls.
+    const start = performance.now();
     let tick = 0;
     const run = async () => {
         if (stopping) return;
         inFlight = poll();
         await inFlight;
-        tick++;
         // Schedule against the start time so slow polls don't make the cadence drift.
-        const delay = Math.max(0, start + tick * POLL_INTERVAL_MS - Date.now());
+        // Ticks that passed during a slow poll are skipped, never replayed in a burst.
+        const next = Math.max(tick + 1, Math.ceil((performance.now() - start) / POLL_INTERVAL_MS));
+        stats.skippedPolls += next - tick - 1;
+        tick = next;
+        const delay = Math.max(0, start + tick * POLL_INTERVAL_MS - performance.now());
         if (!stopping) timer = setTimeout(run, delay);
     };
     await run();
@@ -131,12 +128,24 @@ async function loop() {
 async function shutdown(signal) {
     if (stopping) return;
     stopping = true;
+    const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
     clearTimeout(timer);
     await inFlight;
-    log(`${signal} received, flushing ${pending.length} pending snapshot(s)`);
-    await flushPending();
+    log(`${signal} received, flushing ${uploads.size} pending snapshot(s)`);
+    await uploads.drain(Math.max(0, deadline - performance.now()));
+    if (uploads.size) log(`ERROR exiting with ${uploads.size} snapshot(s) not archived`);
     logStats();
-    process.exit(pending.length ? 1 : 0);
+    process.exit(uploads.size ? 1 : 0);
+}
+
+// Fail loudly on a misconfigured archive, but keep polling: snapshots buffer until it works.
+async function checkArchive() {
+    try {
+        await archive.list(`${ARCHIVE_PREFIX}/0000/`);
+        log('archive reachable');
+    } catch (error) {
+        log(`ERROR archive unreachable, snapshots will only buffer in memory: ${error.message}`);
+    }
 }
 
 async function main() {
@@ -147,16 +156,10 @@ async function main() {
         prefix: ARCHIVE_PREFIX,
         pollIntervalMs: POLL_INTERVAL_MS,
     });
-    // Fail loudly on a misconfigured archive, but keep polling: snapshots buffer until it works.
-    try {
-        await archive.list(`${ARCHIVE_PREFIX}/0000/`);
-        log('archive reachable');
-    } catch (error) {
-        log(`ERROR archive unreachable, snapshots will only buffer in memory: ${error.message}`);
-    }
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
     setInterval(logStats, STATS_INTERVAL_MS).unref();
+    checkArchive(); // not awaited: an unreachable archive must not delay the first poll
     await loop();
 }
 

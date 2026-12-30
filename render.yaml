@@ -52,14 +52,14 @@ services:
         sync: false
 
   # Nightly: loads the current static GTFS (new versions only), then processes
-  # yesterday's service day from raw/ into derived/<date>/ in the bucket.
+  # missing service days, yesterday included, from raw/ into derived/<date>/ in the bucket.
   # Schedule is UTC; 05:30 UTC is after 06:00 Zagreb in winter and summer, when
   # the service day's last pings are in.
   - type: cron
     name: zet-nightly
     runtime: python
     region: frankfurt
-    plan: standard # 2 GB; a full day needs more than starter's 512 MB
+    plan: standard # 2 GB; a full weekday peaks at about 1 GB
     schedule: "30 5 * * *"
     buildCommand: pip install -r analytics/requirements.txt
     startCommand: python -m analytics.nightly
