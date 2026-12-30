@@ -162,12 +162,12 @@ export NODE_EXTRA_CA_CERTS=~/.macos-roots.pem
 
 ## Deploying to Render
 
-`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with two services in Frankfurt. Neither contacts ZET, which doesn't answer Render's addresses; the [collector](#collector) on Cloudflare fills the bucket they read.
+`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with two services in Frankfurt and a static site for [pull request previews](#pull-request-previews). None of them contacts ZET, which doesn't answer Render's addresses; the [collector](#collector) on Cloudflare fills the bucket they read.
 
 - `zet-web` (web service): the live map, `/analytics` and `/api/vehicles`. Health check at `/healthz`.
 - `zet-nightly` (cron job, 05:30 UTC): `python -m analytics.nightly`, loads new static GTFS versions and processes every missing service day of the last 28, up to 4 per run, from the bucket back into it. Needs the `standard` plan (2 GB); a full weekday peaks at about 1 GB.
 
-Both use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`live/`, `derived/` and `gtfs/route_types.json`), so it can have a read-only token.
+`zet-web` and `zet-nightly` use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`live/`, `derived/` and `gtfs/route_types.json`), so it can have a read-only token.
 
 One-time setup:
 
@@ -182,6 +182,14 @@ One-time setup:
 6. Set up the alerts below.
 
 Removing a service from `render.yaml` doesn't delete it on Render. The former `zet-ingest` background worker has to be suspended or deleted by hand.
+
+### Pull request previews
+
+Render builds a preview of `public/` for every pull request that changes it, and GitHub shows the link as a deployment on the pull request. New commits update the preview, and it is removed when the pull request is closed. Put `[skip preview]` in the title to go without.
+
+Previews come from `zet-previews`, a free static site with no credentials. It forwards `/api/*` to the deployed `zet-web`, so a preview shows real data but runs the API from `main`. To try an API change, run the server locally.
+
+Don't turn on previews for `zet-web` itself: they copy its bucket credentials to code that hasn't been merged, and are billed like the service.
 
 ### Alerts when data stops
 
