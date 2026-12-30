@@ -91,7 +91,7 @@ export NODE_EXTRA_CA_CERTS=~/.macos-roots.pem
 
 ## Deploying to Render
 
-`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with two services in Frankfurt:
+`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with three services in Frankfurt:
 
 - `zet-web` (web service): the live map, `/analytics` and `/api/vehicles`. Health check at `/healthz`.
 - `zet-ingest` (background worker): `npm run ingest`, archiving to an S3-compatible bucket.
@@ -124,7 +124,7 @@ Builds run `npm ci`, so `package-lock.json` must stay committed and in sync with
 
 ## Analytics (proof of concept)
 
-Python jobs in `analytics/` turn the raw archive into per-segment time-loss statistics, and `/analytics` shows them on a map. Jobs and the web service read and write the same keys either in `data/` or, when `ARCHIVE_S3_BUCKET` is set, in the bucket: `raw/` (snapshots), `gtfs/<feed_version>/` (static GTFS) and `derived/<date>/` (Parquet + GeoJSON outputs; `summary.json` is written last and marks the day as done). The Python jobs don't read `.env`; export the variables (`set -a; . ./.env; set +a`) to run them against the bucket.
+Python jobs in `analytics/` turn the raw archive into per-segment time-loss statistics, and `/analytics` shows them on a map. Jobs and the web service read and write the same keys either in `data/` or, when `ARCHIVE_S3_BUCKET` is set, in the bucket: `raw/` (snapshots), `gtfs/<feed_version>/` (static GTFS) and `derived/<date>/` (Parquet + GeoJSON outputs; `summary.json` is written last and marks the day as done). Nothing reads `.env` by itself, neither the Python jobs nor the Node server and worker; export the variables (`set -a; . ./.env; set +a`) to run them against the bucket. The jobs then write to that bucket, so to only look at the dashboard with real data, use a read-only token and `npm run dev`.
 
 ```bash
 PYTHON=python3.13 npm run analytics:setup   # once: creates .venv (tested with Python 3.13)

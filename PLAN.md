@@ -2,6 +2,8 @@
 
 Extend the live map into an analytical tool. It continuously records where ZET trams and buses are and measures **where and when they lose time**, so we can argue which parts of the city need traffic reorganised (for example physically separating trams or buses from cars).
 
+Most of this file describes the target design. [Current status](#current-status-2026-12-30) says what exists, what is missing and what comes next.
+
 ## Goal and core metric
 
 Raw speed and punctuality don't justify a bus lane by themselves. A slow segment can come from passengers boarding, traffic lights or congestion. So every segment traversal is split into causes:
@@ -24,6 +26,8 @@ Other tracked metrics:
 
 ## Architecture
 
+This is the target. Today the jobs write files to R2 and the web service reads them from there; there is no Postgres yet.
+
 ```
 ZET GTFS-RT feed ──► ingest worker ──► raw .pb archive (R2/B2)
                          │                    │
@@ -31,19 +35,19 @@ ZET GTFS-RT feed ──► ingest worker ──► raw .pb archive (R2/B2)
 Static GTFS + OSM ──► segment loader ──► nightly processing jobs ──► Postgres + PostGIS ──► dashboard
 ```
 
-### Hosting: Render (move off Vercel)
+### Hosting: Render (moved from Vercel)
 
 Vercel can't run an always-on process. Background options there are time-limited functions (default 300 s), and Hobby cron runs only once a day. Render runs everything in one place:
 
 | Component | Render service | Notes |
 |---|---|---|
-| Live map + dashboard + API | Web service | The existing Express app. Remove the `NODE_ENV !== 'production'` guard around `listen()` and delete `vercel.json`. |
+| Live map + dashboard + API | Web service | The existing Express app |
 | Ingest worker | Background worker | Long-running; polls the feed |
 | Nightly processing | Cron job | Billed per minute while it runs |
-| Database | Render Postgres | PostGIS enabled |
+| Database | Render Postgres | PostGIS enabled; not created yet |
 | Raw archive | — | Render has no object storage; use Cloudflare R2 or Backblaze B2 |
 
-Expected cost is about $20–25/month at the smallest tiers. Pick an EU region (Frankfurt) if available.
+Expected cost is about $20–25/month at the smallest tiers. Everything runs in Frankfurt.
 
 **TimescaleDB:** Render offers it without the community-licensed features, which as far as we know includes compression and continuous aggregates. **We don't depend on Timescale.** Raw pings live in the archive, and aggregates are computed by our own nightly jobs, so plain Postgres + PostGIS is enough.
 
@@ -62,11 +66,11 @@ Side benefit: the web service can serve the worker's latest snapshot, so ZET is 
 - Store shapes in HTRS96/TM (**EPSG:3765**) so distances are in metres.
 - Two segment models:
   - **stop-to-stop**: aligns with the schedule, used for punctuality
-  - **fixed pieces of street, about 200 m**: localises problems and combines all trams, or all buses, going the same way along a street. Pieces are cut from one saved copy of the OpenStreetMap network that ZET's shapes are matched to (`analytics/streets.py`), so they stay the same across feeds. Status: the matching is being checked; pieces, processing and dashboard come after.
+  - **fixed pieces of street, about 200 m**: localises problems and combines all trams, or all buses, going the same way along a street. Pieces are cut from one saved copy of the OpenStreetMap network that ZET's shapes are matched to (`analytics/streets.py`), so they stay the same across feeds. Not built yet; see [the steps](#combining-lines-that-share-a-street).
 - Tag segments with separation status and signal count from OSM.
-- `routes.txt` `route_type` replaces the current "route number < 100 means tram" guess in the live map.
+- `routes.txt` `route_type` decides tram or bus in the live map (done; line numbers below 100 are only a fallback).
 
-### Nightly processing jobs (per service day, ~04:00 the next morning)
+### Nightly processing jobs (per service day, 05:30 UTC the next morning)
 
 Write these in Python (shapely, pandas, pyproj). The per-vehicle walk is stateful and too slow as PostGIS round-trips per ping. Keep PostGIS for loading shapes and for dashboard queries.
 
@@ -101,18 +105,67 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 - ~~Actual refresh rate of the ZET GTFS-RT feed, and whether it carries TripUpdates~~: first measurement (2026-10-28, evening) shows the header timestamp advancing every ~11–12 s, and each vehicle's own timestamp every ~11 s (median; p90 21 s). The feed carries TripUpdates (~480, mostly 1–2 stop_time_updates each) alongside VehiclePositions (~300). Snapshots are ~21 KB gzipped, so ~4–5 GB/month. Confirm over a full day from the ingest stats.
 - ~~Whether realtime `tripId`s match static GTFS~~: 289/289 matched feed 000397, and pings carry `start_date`. Keep watching across feed changes.
-- How often ZET publishes new static GTFS (feed 000397 published 2026-10-21; the URL is `https://www.zet.hr/gtfs-scheduled/latest`).
+- How often ZET publishes new static GTFS. So far: 000397 published 2026-10-21, 000398 valid from 2026-11-09, 000399 from 2026-12-09, 000400 loaded 2026-12-19 (the URL is `https://www.zet.hr/gtfs-scheduled/latest`).
 - ~~Whether `occupancyStatus` is ever populated~~: not populated, nor are `speed`, `bearing`, `currentStatus`, `congestionLevel` or vehicle labels. Stopped time has to be inferred from movement.
 - Static GTFS has no `shape_dist_traveled`; stop positions along shapes are computed (median offset 0.6 m; one stop at 0,0 and ~20 more than 60 m off, flagged on segments).
 - About 7% of pings are > 40 m from their trip's shape. About half are near trip ends (layovers, next trip already assigned); the rest are concentrated on tram lines 1, 3, 5, 6, 13 (possibly a diversion). Worth checking per line over a full day.
 - Definition of time lost: the proof of concept counts **stopped elsewhere + excess running**, since waiting at a red light or in a queue is the clearest interference and isn't part of running time. The plan above defines excess delay on running time only; settle which one the dashboard ranks by.
 
-## Proof of concept status (2026-10-28)
+## Current status (2026-12-30)
 
-Phases 2–4 run locally end to end on files (`analytics/`, `/analytics`), without Postgres: versioned static loads, stop-to-stop segments, projection, traversals, dwell/stopped/running split, free-flow baseline, punctuality, headway CV, aggregates and a Leaflet dashboard. Not done yet: Postgres + PostGIS tables, fixed-length street segments, reading the archive from R2/B2, 15-min resolution in the dashboard (it has date ranges and day types by hour; bins are computed).
+Update this section when something here changes; it is where to look before picking up work.
 
-OSM separation and signal tags were added on 2026-12-30 (`analytics/osm.py`), with a measurement of dwell near signals. Still to do: check the tags against known streets, and decide from the measured dwell near signals whether the time split should change (that needs a new `METHOD_VERSION`).
+**Running on Render:** the web service, the ingest worker and the nightly job, with the archive and all outputs in R2. Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types.
 
-## Deployment status (2026-11-13)
+**Not built:** Postgres + PostGIS tables, 200 m street pieces, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
-Ingest archives to R2 since 2026-11-13 12:38 UTC (earlier days exist only in local `data/raw`). The nightly cron job (`zet-nightly`) processes from R2 into `derived/` in the same bucket, and the web service reads it from there. Static feed 000398 (from 2026-11-09) has ~5% of trips, all on tram lines 2/4/5/6/9/12/14/17, without a `shape_id` (likely diversions), plus a one-point shape (330_4); those trips are skipped and counted as `no_shape`.
+### Known data gaps
+
+The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only in a local `data/raw`.
+
+| Service days | State |
+|---|---|
+| 13 Nov | Partial: recording started at 12:38 UTC |
+| 16 Dec | Raw data exists, not processed yet. The next nightly run should pick it up |
+| 25 Dec | Partial: mostly missing 16:00–18:00 UTC, and nothing after 20:23 UTC |
+| From 26 Dec | No data. The worker's requests to the feed time out; not resolved as of 30 Dec. This can't be recovered |
+
+- While recording is down, `/api/freshness` answers 503 and `zet-nightly` exits with status 1 because yesterday has no data. Both are expected.
+- 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
+- On 30 December only 11, 14 and 15 December had lane and signal tags. The other processed days need reprocessing to get them; [#16](https://github.com/metakermit/zet/pull/16) makes the nightly job do that within its 28-day look-back.
+- The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
+
+### Static feeds seen
+
+- 000398 (from 2026-11-09): about 5% of trips, all on tram lines 2/4/5/6/9/12/14/17, have no `shape_id` (likely diversions), and shape 330_4 has one point. Those trips are skipped and counted as `no_shape`.
+- 000399 starts on 9 December, but vehicles already used its trip IDs on 8 December. The feed is therefore chosen from the recorded trip IDs, not from its dates.
+- 000400 was loaded on 19 December and is used by the last recorded days.
+
+### Combining lines that share a street
+
+Goal: more rides per time interval, by combining all trams, or all buses, going the same way along a street. On 17 December about a third of segment length ran alongside another segment of the same mode and direction; combining would give a median of 2.3 times as many rides there for trams and 3 times for buses.
+
+Decided: cut pieces of about 200 m from a saved copy of the OpenStreetMap network. ZET's shapes still decide where each line goes, and OpenStreetMap's own line routes aren't used. The stop-to-stop view stays.
+
+1. **Match every ZET shape to the network** (`analytics/streets.py`): done, first run on 2026-12-30. Review the fit before changing the processing.
+
+   | Feed | Tram length that fits | Bus length that fits | Bus breaks |
+   |---|---|---|---|
+   | 000398 | 99.97% | 99.6% | 47 |
+   | 000399 | 99.96% | 99.4% | 87 |
+   | 000400 | 99.95% | 97.6% | 496 |
+
+   The drop in 000400 comes mostly from bus lines 142, 290 and 137; line 295 already fitted badly before. The cause isn't known yet; see `streets/2026-12-30/misses-000400.geojson` in the bucket.
+2. Cut the pieces, with IDs that stay the same across feeds.
+3. Time rides at the piece boundaries in the nightly job. Watch its memory: the limit is 2 GB.
+4. Add a "Streets / Stop to stop" switch and a line filter to the dashboard.
+5. Reprocess past days from the raw archive.
+
+### Lane tags and dwell at signals
+
+- Check the tags against known streets before using the separated vs mixed comparison as evidence. Corrections go in `analytics/separation_overrides.csv`.
+- Decide whether dwell just before a signal should count as lost time. On 11, 14 and 15 December about half of tram dwell was within 50 m before a signal (upper bound), and the rough estimate of queueing was about a quarter. For buses it was about 10% and 6%. Changing the split needs a new `METHOD_VERSION`.
+
+### Design
+
+A first mockup of a new home page and analytics page exists, for desktop and phone, kept outside the repository. It is a draft awaiting feedback, and none of it is implemented. Its look: tram blue `#0A4A9E`, line numbers as tiles, orange for lost time, Barlow type. All its figures are sample data.
