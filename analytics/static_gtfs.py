@@ -2,6 +2,10 @@
 
     python -m analytics.static_gtfs [--zip PATH | --url URL] [--force]
 
+The zip comes from the collector's copy in the store (gtfs-static/latest.zip) when
+there is one, so that only the collector talks to ZET. Without a copy, as on a
+laptop with just data/, it is downloaded from ZET; --url forces that.
+
 Writes gtfs/<feed_version>/ in the store (local data/ or the R2 bucket, see
 store.py) with the source zip and Parquet tables:
 routes, trips (+ pattern_id), stops, shapes (EPSG:3765 WKB), stop_times,
@@ -12,6 +16,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import sys
 import urllib.request
 import zipfile
@@ -27,6 +32,11 @@ from . import store as stores
 from .geo import DenseShape, locate_stops_on_shape, to_metric, to_wgs84
 
 DEFAULT_URL = "https://www.zet.hr/gtfs-scheduled/latest"
+# The collector's copy of that zip and what it knows about it; the same keys as in src/snapshot-key.js.
+MIRROR_ZIP = "gtfs-static/latest.zip"
+MIRROR_META = "gtfs-static/latest.json"
+# Who ZET sees when this downloads directly; the same client as in src/polite-feed.js.
+USER_AGENT = "zet-map-collector/1.0 (+https://github.com/metakermit/zet#data-source)"
 # Share of a day's realtime trips a feed must know to be taken at once, and to be used at all.
 GOOD_MATCH = 0.9
 MIN_MATCH = 0.5
@@ -162,8 +172,26 @@ def build(zip_bytes, store, force=False):
 
 def download(url=DEFAULT_URL):
     print(f"downloading {url}")
-    with urllib.request.urlopen(url, timeout=120) as r:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/zip, */*;q=0.1"})
+    with urllib.request.urlopen(request, timeout=120) as r:
         return r.read()
+
+
+def source_zip(store, zip_path=None, url=None, env=os.environ):
+    """The static GTFS zip to load: a file, a URL, the collector's copy, or as a last resort ZET itself."""
+    if zip_path:
+        return Path(zip_path).read_bytes()
+    if url:
+        return download(url)
+    if store.exists(MIRROR_ZIP):
+        meta = json.loads(store.get(MIRROR_META)) if store.exists(MIRROR_META) else {}
+        print(f"using the collector's copy, fetched {meta.get('fetched_at', 'at an unknown time')}"
+              f" (last modified {meta.get('last_modified', 'unknown')})")
+        return store.get(MIRROR_ZIP)
+    if env.get("RENDER"):
+        # ZET doesn't answer Render, and asking anyway is what we stopped doing.
+        raise OSError(f"no {MIRROR_ZIP} in the store yet: the collector hasn't copied ZET's static GTFS there")
+    return download(DEFAULT_URL)
 
 
 def versions(store):
@@ -215,15 +243,15 @@ def write_route_types(store):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zip")
-    ap.add_argument("--url", default=DEFAULT_URL)
+    ap.add_argument("--url", help=f"download from here even if the store has the collector's copy ({DEFAULT_URL})")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
     store = stores.from_env()
     print(f"store: {store.description}")
-    # Before the download too: zet.hr doesn't always answer, and the live map can use a feed loaded earlier.
+    # Before getting the zip too: that can fail, and the live map can use a feed loaded earlier.
     write_route_types(store)
     try:
-        data = Path(args.zip).read_bytes() if args.zip else download(args.url)
+        data = source_zip(store, args.zip, args.url)
     except OSError as e:
         raise SystemExit(f"static GTFS download failed: {e}")
     build(data, store, force=args.force)

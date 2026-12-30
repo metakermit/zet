@@ -1,30 +1,34 @@
-// Ingest worker: polls the ZET GTFS-RT feed and archives every raw protobuf
-// snapshot (gzipped) to the archive. The archive is the source of truth for
-// all later processing, so this process should stay simple and always on.
+// Node collector: polls the ZET GTFS-RT feed and archives every raw protobuf
+// snapshot (gzipped). In production the Cloudflare collector in collector/ does this
+// job; this one is for a machine of your own (it needs an address ZET answers) and
+// for filling a local data/ folder. Both follow src/polite-feed.js and write the
+// same keys, so run only one of them against a bucket.
 
-import { createHash } from 'crypto';
 import { promisify } from 'util';
 import { gzip as gzipCb } from 'zlib';
-import ZagrebGTFSClient from '../src/index.js';
-import { createArchive, snapshotKey } from '../src/archive.js';
+import { createArchive, snapshotKey, LATEST_KEY } from '../src/archive.js';
+import { ZET_FEED_URL } from '../src/live-feed.js';
+import { describe, feedConfig, initialState, politePoll } from '../src/polite-feed.js';
 import { UploadQueue } from '../src/upload-queue.js';
 
 const gzip = promisify(gzipCb);
+const int = (value) => (value ? parseInt(value, 10) : undefined);
 
-const FEED_URL = process.env.GTFS_REALTIME_URL || 'https://www.zet.hr/gtfs-rt-protobuf';
-const POLL_INTERVAL_MS = parseInt(process.env.INGEST_POLL_INTERVAL_MS || '10000', 10);
-const FETCH_TIMEOUT_MS = parseInt(process.env.INGEST_FETCH_TIMEOUT_MS || '8000', 10);
+const FEED_URL = process.env.GTFS_REALTIME_URL || ZET_FEED_URL;
+const config = feedConfig({
+    intervalMs: int(process.env.INGEST_POLL_INTERVAL_MS),
+    timeoutMs: int(process.env.INGEST_FETCH_TIMEOUT_MS),
+    userAgent: process.env.FEED_USER_AGENT,
+});
 const UPLOAD_TIMEOUT_MS = parseInt(process.env.INGEST_UPLOAD_TIMEOUT_MS || '15000', 10);
-// Must stay below maxShutdownDelaySeconds in render.yaml (60 s).
 const SHUTDOWN_TIMEOUT_MS = parseInt(process.env.INGEST_SHUTDOWN_TIMEOUT_MS || '50000', 10);
 const STATS_INTERVAL_MS = parseInt(process.env.INGEST_STATS_INTERVAL_MS || '60000', 10);
 const ARCHIVE_PREFIX = process.env.ARCHIVE_PREFIX || 'raw';
-// Snapshots kept in memory while the archive is unreachable (~1 h at 10 s).
+// Snapshots kept in memory while the archive is unreachable (~1.5 h at 15 s).
 const MAX_PENDING = parseInt(process.env.INGEST_MAX_PENDING || '360', 10);
 
 // The upload queue does the retrying.
 const archive = createArchive(process.env, { timeoutMs: UPLOAD_TIMEOUT_MS, retries: 0 });
-const client = new ZagrebGTFSClient();
 
 const uploads = new UploadQueue({
     put: (key, body) => archive.put(key, body),
@@ -36,16 +40,16 @@ const uploads = new UploadQueue({
         log(`archive write failed, ${uploads.size} pending: ${error.message}`);
     },
 });
-let lastHash = null;
-let lastFeedTimestamp = null;
+let state = initialState();
 let stopping = false;
 let timer = null;
 let inFlight = null;
+let latestWrite = null;
 
 // Reset after every stats log line.
 let stats = newStats();
 function newStats() {
-    return { polls: 0, skippedPolls: 0, archived: 0, unchanged: 0, fetchErrors: 0, writeErrors: 0, dropped: 0, feedIntervals: [] };
+    return { polls: 0, archived: 0, unchanged: 0, fetchErrors: 0, writeErrors: 0, dropped: 0, feedIntervals: [] };
 }
 
 function log(message, extra) {
@@ -53,74 +57,64 @@ function log(message, extra) {
     console.log(`${new Date().toISOString()} ${line}`);
 }
 
-async function fetchFeed() {
-    const response = await fetch(FEED_URL, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-    }
-    return Buffer.from(await response.arrayBuffer());
+// The live map reads this copy of the newest snapshot. Only the newest matters, so a
+// failed write isn't retried and a slow one isn't queued behind: the next snapshot replaces it.
+function writeLatest(body) {
+    if (latestWrite) return;
+    latestWrite = archive.put(LATEST_KEY, body)
+        .catch((error) => log(`could not update ${LATEST_KEY}: ${error.message}`))
+        .finally(() => { latestWrite = null; });
 }
 
+// One request; returns how long to wait before the next.
 async function poll() {
-    const fetchedAt = new Date();
     stats.polls++;
+    const previousTimestamp = state.feedTimestamp;
+    const { result, state: next, delayMs } = await politePoll(FEED_URL, state, config);
+    state = next;
 
-    let bytes;
-    let feed;
-    try {
-        bytes = await fetchFeed();
-        // Decode only to make sure we're archiving a real feed and not an error page.
-        feed = client.FeedMessage.decode(bytes);
-    } catch (error) {
-        stats.fetchErrors++;
-        log(`fetch failed: ${error.message}${error.cause ? ` (${error.cause.code || error.cause.message})` : ''}`);
-        return;
-    }
-
-    const hash = createHash('sha256').update(bytes).digest('hex');
-    if (hash === lastHash) {
+    if (result.kind === 'unchanged') {
         stats.unchanged++;
+    } else if (result.kind !== 'new') {
+        stats.fetchErrors++;
+        log(`fetch failed: ${describe(result, delayMs)}`);
     } else {
-        lastHash = hash;
-        const feedTimestamp = Number(feed.header?.timestamp || 0);
-        if (lastFeedTimestamp && feedTimestamp > lastFeedTimestamp) {
-            stats.feedIntervals.push(feedTimestamp - lastFeedTimestamp);
+        if (previousTimestamp && result.feed.timestamp > previousTimestamp) {
+            stats.feedIntervals.push(result.feed.timestamp - previousTimestamp);
         }
-        lastFeedTimestamp = feedTimestamp;
-
-        uploads.push({ key: snapshotKey(fetchedAt, ARCHIVE_PREFIX), body: await gzip(bytes) });
+        const body = await gzip(result.bytes);
+        uploads.push({ key: snapshotKey(new Date(result.fetchedAt), ARCHIVE_PREFIX), body });
+        writeLatest(body);
     }
+    return { startedAt: result.fetchedAt, delayMs };
 }
 
 function logStats() {
     const intervals = [...stats.feedIntervals].sort((a, b) => a - b);
-    const feedAgeS = lastFeedTimestamp ? Math.round(Date.now() / 1000 - lastFeedTimestamp) : null;
+    const feedAgeS = state.feedTimestamp ? Math.round(Date.now() / 1000 - state.feedTimestamp) : null;
     log('stats', {
         ...stats,
         feedIntervals: undefined,
         pending: uploads.size,
         feedAgeS,
-        // How often ZET actually refreshes the feed (open question in PLAN.md).
+        // How often ZET actually refreshes the feed, as far as our polls can tell.
         feedIntervalMedianS: intervals.length ? intervals[Math.floor(intervals.length / 2)] : null,
+        // The interval we are keeping to right now: longer than configured after a 429.
+        paceS: Math.round((state.paceMs || config.intervalMs) / 1000),
+        failures: state.failures,
     });
     stats = newStats();
 }
 
 async function loop() {
-    // Monotonic clock, so system clock adjustments can't stall or bunch up polls.
-    const start = performance.now();
-    let tick = 0;
     const run = async () => {
         if (stopping) return;
         inFlight = poll();
-        await inFlight;
-        // Schedule against the start time so slow polls don't make the cadence drift.
-        // Ticks that passed during a slow poll are skipped, never replayed in a burst.
-        const next = Math.max(tick + 1, Math.ceil((performance.now() - start) / POLL_INTERVAL_MS));
-        stats.skippedPolls += next - tick - 1;
-        tick = next;
-        const delay = Math.max(0, start + tick * POLL_INTERVAL_MS - performance.now());
-        if (!stopping) timer = setTimeout(run, delay);
+        const { startedAt, delayMs } = await inFlight;
+        // Counted from the start of the request, so a slow answer doesn't stretch the
+        // interval. Requests never overlap and are never made up for in a burst.
+        const wait = Math.max(0, startedAt + delayMs - Date.now());
+        if (!stopping) timer = setTimeout(run, wait);
     };
     await run();
 }
@@ -149,12 +143,12 @@ async function checkArchive() {
 }
 
 async function main() {
-    await client.initialize();
     log('ingest worker starting', {
         feed: FEED_URL,
         archive: archive.description,
         prefix: ARCHIVE_PREFIX,
-        pollIntervalMs: POLL_INTERVAL_MS,
+        pollIntervalMs: config.intervalMs,
+        userAgent: config.userAgent,
     });
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));

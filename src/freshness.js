@@ -1,4 +1,4 @@
-// How old the newest archived snapshot is. Catches a dead ingest worker, an
+// How old the newest archived snapshot is. Catches a dead collector, an
 // unreachable feed and a feed that keeps serving old data, because all three
 // stop fresh snapshots from reaching the archive.
 
@@ -34,7 +34,7 @@ export async function checkFreshness(archive, FeedMessage, { prefix, maxAgeS = 9
     const at = snapshotTime(key);
     const status = { lastSnapshotAt: new Date(at).toISOString(), snapshotAgeS: Math.round((now - at) / 1000) };
     if (status.snapshotAgeS > maxAgeS) {
-        return { ok: false, reason: 'no new snapshots: the ingest worker is down or cannot reach the feed', ...status };
+        return { ok: false, reason: 'no new snapshots: the collector is down or cannot reach the feed', ...status };
     }
 
     // Snapshots can keep arriving while ZET's own data stands still.

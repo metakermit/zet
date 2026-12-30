@@ -7,6 +7,8 @@ import { createArchive, isNotFound } from './src/archive.js';
 import { loadRange, MAX_RANGE_DAYS } from './src/analytics-range.js';
 import { DAY_TYPES, isDate } from './src/day-types.js';
 import { checkFreshness } from './src/freshness.js';
+import { archiveFeed, directFeed, liveFeedSource, ZET_FEED_URL } from './src/live-feed.js';
+import { feedConfig } from './src/polite-feed.js';
 import { createCachedLoader, createRouteTypes, dropStale, vehicleType } from './src/vehicles.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -25,28 +27,49 @@ app.get('/healthz', (req, res) => res.send('ok'));
 // Serve static files from the public directory
 app.use(express.static(join(__dirname, 'public')));
 
-// Visitors share one feed request per CACHE_TTL_MS; if it fails they get the last positions.
-const CACHE_TTL_MS = parseInt(process.env.CACHE_TTL_MS || '10000', 10);
-const getVehicles = createCachedLoader(() => client.getVehiclePositions(), CACHE_TTL_MS);
+// Everything the collector and the nightly Python job write: the newest snapshot under
+// live/, analytics outputs under derived/<YYYY-MM-DD>/. In the R2 bucket when
+// ARCHIVE_S3_* is set, else in data/.
+const archive = createArchive();
+
+// The live map's positions: the collector's newest snapshot, or (for development
+// without a bucket) ZET itself. See src/live-feed.js.
+const feedSource = liveFeedSource();
+const decodeVehicles = (bytes) => client.decodeVehicles(bytes);
+const loadVehicles = feedSource === 'archive'
+    ? archiveFeed(archive, decodeVehicles)
+    : directFeed(process.env.GTFS_REALTIME_URL || ZET_FEED_URL, decodeVehicles, {
+        config: feedConfig({
+            intervalMs: process.env.FEED_INTERVAL_MS && parseInt(process.env.FEED_INTERVAL_MS, 10),
+            timeoutMs: process.env.FEED_TIMEOUT_MS && parseInt(process.env.FEED_TIMEOUT_MS, 10),
+            userAgent: process.env.FEED_USER_AGENT,
+        }),
+    });
+console.log(`live feed: ${feedSource === 'archive' ? `newest snapshot in ${archive.description}` : `direct from ${process.env.GTFS_REALTIME_URL || ZET_FEED_URL}`}`);
+
+// Visitors share one read per CACHE_TTL_MS; if it fails they get the last positions.
+const CACHE_TTL_MS = parseInt(process.env.CACHE_TTL_MS || '5000', 10);
+const getVehicles = createCachedLoader(loadVehicles, CACHE_TTL_MS);
+let vehiclesFailure = null;
 
 app.get('/api/vehicles', async (req, res) => {
     try {
         const vehicles = dropStale(await getVehicles());
         const types = routeTypes.current();
+        vehiclesFailure = null;
         res.json(vehicles.map((v) => ({ ...v, type: vehicleType(v.trip.routeId, types) })));
     } catch (error) {
-        // The client has already logged the cause.
+        // Once per cause, not once per visitor per poll.
+        if (vehiclesFailure !== error.message) console.error('vehicle positions unavailable:', error.message);
+        vehiclesFailure = error.message;
         res.status(502).json({ error: 'Failed to fetch vehicle positions' });
     }
 });
 
-// Analytics outputs written by the nightly Python job under derived/<YYYY-MM-DD>/,
-// in the R2 bucket when ARCHIVE_S3_* is set, else in data/.
-const archive = createArchive();
-// Render sets RENDER=true; its disk is empty and ephemeral, so analytics only work from the bucket.
+// Render sets RENDER=true; its disk is empty and ephemeral, so the map and analytics only work from the bucket.
 const analyticsMisconfigured = process.env.RENDER && !process.env.ARCHIVE_S3_BUCKET;
 console.log(`analytics storage: ${archive.description}`);
-if (analyticsMisconfigured) console.error('ERROR ARCHIVE_S3_* not set on this service: /analytics has no data');
+if (analyticsMisconfigured) console.error('ERROR ARCHIVE_S3_* not set on this service: the map and /analytics have no data');
 const ANALYTICS_TTL_MS = parseInt(process.env.ANALYTICS_CACHE_TTL_MS || '600000', 10);
 // Load once at startup so that the first visitor already gets real vehicle types.
 const routeTypes = createRouteTypes(archive, ANALYTICS_TTL_MS);
