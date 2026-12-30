@@ -92,6 +92,11 @@ def main():
     if run_module("static_gtfs") != 0:
         print("warning: static GTFS update failed, using loaded versions", file=sys.stderr, flush=True)
 
+    # Lane separation and signals from OpenStreetMap, once per feed version. Optional too:
+    # an untagged feed is processed without them and tried again the next night.
+    if run_module("osm") != 0:
+        print("warning: OpenStreetMap tagging failed, processing without missing tags", file=sys.stderr, flush=True)
+
     def process(day):
         print(f"== service day {day}", flush=True)
         return run_module("process_day", day, "--min-samples", str(args.min_samples))
