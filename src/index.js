@@ -5,11 +5,7 @@ import { dirname, join } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// GTFS real-time feed URL for Zagreb
-const GTFS_REALTIME_URL = process.env.GTFS_REALTIME_URL || 'https://www.zet.hr/gtfs-rt-protobuf';
-// Covers the whole request, including reading the body.
-const FEED_TIMEOUT_MS = parseInt(process.env.FEED_TIMEOUT_MS || '8000', 10);
-
+// Decodes GTFS-RT feeds. Fetching them is src/live-feed.js's job.
 class ZagrebGTFSClient {
     constructor() {
         this.protoRoot = null;
@@ -28,33 +24,15 @@ class ZagrebGTFSClient {
         }
     }
 
-    async getVehiclePositions() {
-        try {
-            if (!this.FeedMessage) {
-                await this.initialize();
-            }
-
-            // Fetch the real-time data
-            const response = await fetch(GTFS_REALTIME_URL, { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const buffer = await response.arrayBuffer();
-            
-            // Decode the protocol buffer message
-            const message = this.FeedMessage.decode(new Uint8Array(buffer));
-            const object = this.FeedMessage.toObject(message, {
-                longs: String,
-                enums: String,
-                bytes: String,
-            });
-
-            return this.processVehiclePositions(object);
-        } catch (error) {
-            console.error('Error fetching vehicle positions:', error);
-            throw error;
-        }
+    // Raw feed bytes to the flat vehicle objects /api/vehicles serves. Call initialize() first.
+    decodeVehicles(bytes) {
+        const message = this.FeedMessage.decode(bytes);
+        const object = this.FeedMessage.toObject(message, {
+            longs: String,
+            enums: String,
+            bytes: String,
+        });
+        return this.processVehiclePositions(object);
     }
 
     processVehiclePositions(feed) {

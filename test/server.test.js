@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,14 +23,19 @@ const feed = encodeFeed(client.FeedMessage, {
     entity: [at(tram, nowS - 5), at(bus, nowS - 5), at(bus, nowS - 3600, 'ghost')],
 });
 
-async function startServer(t, respond, { routeTypes, env } = {}) {
+async function startServer(t, respond, { routeTypes, latest, env } = {}) {
     let requests = 0;
-    const upstream = createServer((req, res) => { requests++; respond(res); }).listen(0, '127.0.0.1');
+    const headers = [];
+    const upstream = createServer((req, res) => { requests++; headers.push(req.headers); respond(res); }).listen(0, '127.0.0.1');
     await once(upstream, 'listening');
     const dir = await mkdtemp(join(tmpdir(), 'zet-server-'));
     if (routeTypes) {
         await mkdir(join(dir, 'gtfs'));
         await writeFile(join(dir, 'gtfs/route_types.json'), JSON.stringify({ feed_version: '1', route_types: routeTypes }));
+    }
+    if (latest) {
+        await mkdir(join(dir, 'live'));
+        await writeFile(join(dir, 'live/latest.pb.gz'), gzipSync(latest));
     }
     const child = spawn(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url))], {
         env: {
@@ -50,7 +56,7 @@ async function startServer(t, respond, { routeTypes, env } = {}) {
         const url = output.match(/running at (http:\/\/localhost:\d+)/)?.[1];
         if (url) {
             child.stdout.resume();
-            return { url, requests: () => requests };
+            return { url, dir, headers, requests: () => requests };
         }
     }
     throw new Error(`server did not start:\n${output}`);
@@ -61,6 +67,38 @@ test('simultaneous visitors cause one feed request; ghosts are left out', async 
     const bodies = await Promise.all(Array.from({ length: 5 }, async () => (await fetch(`${server.url}/api/vehicles`)).json()));
     assert.equal(server.requests(), 1);
     for (const body of bodies) assert.deepEqual(body.map((v) => [v.id, v.type]), [['v1', 'tram'], ['v2', 'bus']]);
+});
+
+test('the feed is asked politely: named client, conditional requests, no faster than the interval', async (t) => {
+    const server = await startServer(t, (res) => res.setHeader('ETag', '"v1"').end(feed), { env: { CACHE_TTL_MS: '0', FEED_INTERVAL_MS: '300' } });
+    const get = () => fetch(`${server.url}/api/vehicles`).then((r) => r.json());
+    assert.equal((await get()).length, 2);
+    assert.equal((await get()).length, 2);
+    assert.equal(server.requests(), 1);
+    assert.match(server.headers[0]['user-agent'], /^zet-map-collector\/\d/);
+    assert.equal(server.headers[0]['if-none-match'], undefined);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal((await get()).length, 2);
+    assert.equal(server.requests(), 2);
+    assert.equal(server.headers[1]['if-none-match'], '"v1"');
+});
+
+test('with LIVE_FEED_SOURCE=archive the map shows the collector\'s newest snapshot and ZET is never asked', async (t) => {
+    const server = await startServer(t, (res) => res.end(feed), { latest: feed, env: { LIVE_FEED_SOURCE: 'archive', CACHE_TTL_MS: '0' } });
+    const get = () => fetch(`${server.url}/api/vehicles`);
+    assert.deepEqual((await (await get()).json()).map((v) => [v.id, v.type]), [['v1', 'tram'], ['v2', 'bus']]);
+
+    // The collector replaces the snapshot; the next read has it.
+    const next = encodeFeed(client.FeedMessage, { header: { ...FEED.header, timestamp: nowS }, entity: [at(tram, nowS - 1)] });
+    await writeFile(join(server.dir, 'live/latest.pb.gz'), gzipSync(next));
+    assert.deepEqual((await (await get()).json()).map((v) => v.id), ['v1']);
+    assert.equal(server.requests(), 0);
+});
+
+test('with LIVE_FEED_SOURCE=archive and no snapshot the map gets an error, still without asking ZET', async (t) => {
+    const server = await startServer(t, (res) => res.end(feed), { env: { LIVE_FEED_SOURCE: 'archive' } });
+    assert.equal((await fetch(`${server.url}/api/vehicles`)).status, 502);
+    assert.equal(server.requests(), 0);
 });
 
 test('static GTFS route types win over the line number', async (t) => {

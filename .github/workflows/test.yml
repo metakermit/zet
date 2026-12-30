@@ -44,3 +44,20 @@ jobs:
           cache-dependency-path: analytics/requirements*.txt
       - run: pip install -r analytics/requirements-dev.txt
       - run: python -m pytest analytics
+
+  # The Cloudflare collector shares src/ with the Node code; make sure it still bundles.
+  collector:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: collector
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: collector/package-lock.json
+      - run: npm ci
+      - run: npx cf build

@@ -48,3 +48,50 @@ def test_no_loaded_feed_writes_nothing(store, monkeypatch):
     with pytest.raises(SystemExit, match="download failed"):
         static_gtfs.main()
     assert not store.exists("gtfs/route_types.json")
+
+
+def test_the_collectors_copy_is_loaded_without_asking_zet(store, monkeypatch):
+    store.put(static_gtfs.MIRROR_ZIP, b"zip from the collector")
+    store.put(static_gtfs.MIRROR_META, json.dumps({"fetched_at": "2026-12-30T03:40:00.000Z"}).encode())
+    monkeypatch.setattr(static_gtfs, "download", fail)
+    loaded = []
+    monkeypatch.setattr(static_gtfs, "build", lambda data, store, force: loaded.append(data))
+    static_gtfs.main()
+    assert loaded == [b"zip from the collector"]
+
+
+def test_url_downloads_even_when_there_is_a_copy(store, monkeypatch):
+    store.put(static_gtfs.MIRROR_ZIP, b"zip from the collector")
+    monkeypatch.setattr(sys, "argv", ["static_gtfs", "--url", "https://example.org/gtfs.zip"])
+    monkeypatch.setattr(static_gtfs, "download", lambda url: url.encode())
+    loaded = []
+    monkeypatch.setattr(static_gtfs, "build", lambda data, store, force: loaded.append(data))
+    static_gtfs.main()
+    assert loaded == [b"https://example.org/gtfs.zip"]
+
+
+def test_without_a_copy_a_laptop_downloads_and_render_does_not(store, monkeypatch):
+    asked = []
+    monkeypatch.setattr(static_gtfs, "download", lambda url: asked.append(url) or b"zip")
+    assert static_gtfs.source_zip(store, env={}) == b"zip"
+    assert asked == [static_gtfs.DEFAULT_URL]
+    with pytest.raises(OSError, match="collector hasn't copied"):
+        static_gtfs.source_zip(store, env={"RENDER": "true"})
+    assert len(asked) == 1
+
+
+def test_a_download_names_the_client(monkeypatch):
+    seen = {}
+
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *_): return False
+        def read(self): return b"zip"
+
+    def urlopen(request, timeout):
+        seen.update(request.header_items())
+        return Response()
+
+    monkeypatch.setattr(static_gtfs.urllib.request, "urlopen", urlopen)
+    assert static_gtfs.download("https://example.org/gtfs.zip") == b"zip"
+    assert seen["User-agent"].startswith("zet-map-collector/")

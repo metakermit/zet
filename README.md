@@ -4,7 +4,7 @@ A real-time map application that displays the current positions of public transp
 
 ## Features
 
-- Real-time vehicle tracking: the server fetches ZET's feed at most every 10 seconds, the browser polls every 5
+- Real-time vehicle tracking: a collector asks ZET for its feed every 15 seconds, and the browser polls this server every 5
 - Different icons for trams (🚃) and buses (🚌)
 - Route numbers displayed next to vehicles
 - Detailed vehicle information in popups:
@@ -41,33 +41,100 @@ A real-time map application that displays the current positions of public transp
 ## Development
 
 - The server automatically restarts when files change (using nodemon)
-- `/api/vehicles` shares one feed request between all visitors (`CACHE_TTL_MS`, default 10000), gives up on ZET after `FEED_TIMEOUT_MS` (default 8000) and then serves the last positions. Vehicles that haven't reported for 5 minutes are left out
+- Where the live map's positions come from depends on what is configured (`LIVE_FEED_SOURCE=archive` or `direct` overrides it):
+  - **Nothing configured**, as in a fresh checkout: the server asks ZET for the feed itself, by the same rules as the collector ([How it asks](#how-it-asks)): at most every 15 s (`FEED_INTERVAL_MS`), and only while a map is open. ZET has to answer your address; it doesn't answer some cloud hosts
+  - **`ARCHIVE_S3_*` exported** (`set -a; . ./.env; set +a`): the server reads the collector's newest snapshot from the bucket and never contacts ZET. A read-only token is enough, and `/analytics` shows the real data too
+  - **Without ZET at all**: `npm run fake-feed` serves a small moving feed on port 8790. Start the server with `GTFS_REALTIME_URL=http://127.0.0.1:8790/gtfs-rt-protobuf npm run dev`. Opening `http://127.0.0.1:8790/control?mode=429&retry-after=30` makes the fake feed misbehave (also `403`, `404`, `500`, `503`, `304`, `html`, `hang`; `ok` ends it)
+- `/api/vehicles` shares one read between all visitors per `CACHE_TTL_MS` (default 5000) and serves the last positions when a read fails. Vehicles that haven't reported for 5 minutes are left out
 - Tram or bus comes from the static GTFS (`gtfs/route_types.json`, written by `analytics:static` and the nightly job). Until that file exists, line numbers below 100 count as trams
 - The map is centered on Zagreb with a zoom level suitable for viewing the entire city
 
 ## Tests
 
 ```bash
-npm test                 # Node: archive and feed decoding
+npm test                 # Node: archive, feed decoding, how ZET is asked, the server and the Node collector
 npm run analytics:setup  # once: creates .venv with the job and test dependencies
 npm run analytics:test   # Python: projection, stop crossings, time split
 ```
 
 Neither suite needs the network, the ZET feed or a bucket. GitHub Actions runs both on every pull request and on `main`, with the Node version from `.nvmrc` and the Python version from `render.yaml`.
 
-## Ingest worker (raw archive)
+## Collector
 
-`worker/ingest.js` polls the GTFS-RT feed every 10 s and archives each new snapshot as gzipped protobuf under `raw/YYYY/MM/DD/HH/YYYYMMDDTHHMMSSZ.pb.gz` (UTC fetch time). Byte-identical consecutive snapshots are skipped. Uploads run separately from polling: if the archive is slow or unreachable, polling keeps its cadence while snapshots are buffered in memory (up to ~1 h) and retried until it recovers. If a slow feed response makes the worker miss a poll, that poll is skipped rather than replayed. A stats line is logged every minute, including the observed feed refresh interval.
+Everything this project gets from ZET is fetched by one program, the collector, and stored in a bucket. The live map, the nightly job and the dashboard read the bucket; none of them contacts ZET.
 
-Run it locally (writes to `./data/` by default):
+| Key | Content |
+|---|---|
+| `raw/YYYY/MM/DD/HH/YYYYMMDDTHHMMSSZ.pb.gz` | Every new realtime snapshot as gzipped protobuf, named by UTC fetch time. The source of truth for all analytics |
+| `live/latest.pb.gz` | A copy of the newest snapshot, which `/api/vehicles` serves |
+| `gtfs-static/latest.zip`, `gtfs-static/latest.json` | ZET's static GTFS as last fetched, and when. The nightly job loads it from here |
+
+### How it asks
+
+The rules are in `src/polite-feed.js` and apply to every request this project sends to ZET:
+
+- **One client, one request at a time**, which names itself: `User-Agent: zet-map-collector/1.0 (+https://github.com/metakermit/zet#data-source)`.
+- **Every 15 seconds** for the realtime feed, which is 4 requests a minute. ZET publishes a new feed about every 10 seconds, so this records two snapshots out of three. The static GTFS is checked twice a day.
+- **Conditional requests**: `If-None-Match` and `If-Modified-Since` from the last answer, so unchanged data costs ZET a 304 without a body. They carry `Cache-Control: max-age=0`, because `fetch` otherwise adds `no-cache` to them and ZET then sends the whole feed again.
+- **It does what the answer says:**
+
+| Answer | What the collector does |
+|---|---|
+| 200 with new data | Archives it and asks again after the interval |
+| 304, or the same data again | Archives nothing. After 4 in a row the wait doubles, up to 2 minutes, until the feed moves again |
+| 429 | Waits for `Retry-After` (without one: 1 minute, doubling up to 1 hour) and doubles its regular interval, up to 2 minutes. The interval comes back down by a third for every hour without another 429 |
+| 5xx, no answer, a 200 that isn't a feed | Waits 30 s, then 1, 2, 4, 8 and 15 minutes. A longer `Retry-After` is honoured |
+| 401, 403, 451, 404, 410 | Waits 15 minutes, doubling up to 6 hours |
+
+A feed that stays unreachable gets about 100 requests a day this way. The fixed 10-second loop this replaces sent 8,640.
+
+### Cloudflare Worker (production)
+
+`collector/` is a Cloudflare Worker with one Durable Object, which polls on its own alarm and writes to the R2 bucket through a binding (no S3 credentials). There is exactly one of it, also during a deploy, and what it has learnt from ZET's answers (ETag, backoff, a slower pace after a 429) survives restarts. Snapshots that R2 doesn't take are kept in the object's storage, up to about an hour's worth, and uploaded later.
 
 ```bash
-npm run ingest          # or: npm run ingest:dev (restarts on changes)
+npm run collector:setup   # once: installs cf, Cloudflare's CLI, into collector/
+cd collector
+npx cf auth login         # once
+npx cf deploy
+```
+
+Deploy again after changing `collector/` or the files it shares with the Node code (`src/polite-feed.js`, `src/gtfs-rt.js`, `src/snapshot-key.js`). It starts by itself within a few minutes; opening `https://zet-collector.<your subdomain>.workers.dev/status` starts it at once and shows what it is doing: the time and result of the last request, the next one, the pace, and the state of the static GTFS copy. Logs are under the Worker in the Cloudflare dashboard.
+
+Settings are in `collector/cloudflare.config.ts`:
+
+| Setting | Default | |
+|---|---|---|
+| `ARCHIVE` | bucket `zet` | The R2 bucket |
+| `POLL_INTERVAL_S` | `15` | Seconds between requests for the realtime feed; values below 10 are raised to 10 |
+| `USER_AGENT` | see above | Keep the link pointing at a page that says what this is and how to reach you |
+| `COLLECTOR_ENABLED` | `true` | `false` stops all requests to ZET with the next deploy |
+| `FEED_URL`, `STATIC_URL`, `ARCHIVE_PREFIX` | ZET's URLs, `raw` | |
+
+At 15 seconds it runs 5,760 times a day and writes two objects per snapshot. Cloudflare's free plan allows 100,000 Durable Object requests a day but only 10 ms of CPU per run; if runs get cut off for CPU, it needs the paid Workers plan. In its first minutes in production (30 December 2026) a run took about 4 ms of CPU and 9 ms at most, so there is little room to spare.
+
+To work on it locally, without ZET and without the real bucket:
+
+```bash
+npm run fake-feed         # one terminal
+npm run collector:dev     # another; then open the /status URL it prints
+```
+
+`cf dev` uses the fake feed and a simulated bucket under `collector/.cloudflare/`.
+
+### Node collector
+
+`worker/ingest.js` does the same job as a plain Node process, by the same rules: `npm run ingest` (or `npm run ingest:dev`, which restarts on changes). Use it to fill a local `data/` folder, or on a machine of your own that ZET answers. It writes the same keys, so don't run it against a bucket the Cloudflare collector writes to. Uploads run separately from polling: while the archive is slow or unreachable, snapshots are buffered in memory and retried. A stats line is logged every minute.
+
+```bash
+npm run ingest          # writes to ./data/ by default
 npm run archive:inspect # summary of today's (UTC) snapshots + decode of the latest
 npm run archive:inspect -- 2026-10-28
 ```
 
-Configuration (environment variables):
+With `data/live/latest.pb.gz` being written, `LIVE_FEED_SOURCE=archive npm run dev` serves the map from it, the way production does.
+
+Configuration (environment variables), for the Node collector, the web server and the analytics jobs:
 
 | Variable | Default | |
 |---|---|---|
@@ -75,12 +142,16 @@ Configuration (environment variables):
 | `ARCHIVE_S3_BUCKET` | | Enables the S3-compatible archive (Cloudflare R2, Backblaze B2, MinIO) |
 | `ARCHIVE_S3_ENDPOINT` | | e.g. `https://<account>.r2.cloudflarestorage.com`, `https://s3.eu-central-003.backblazeb2.com` |
 | `ARCHIVE_S3_REGION` | `auto` | `auto` for R2; the region in the endpoint for B2 |
-| `ARCHIVE_S3_ACCESS_KEY_ID`, `ARCHIVE_S3_SECRET_ACCESS_KEY` | | Credentials with write + list access to the bucket |
-| `ARCHIVE_PREFIX` | `raw` | Key prefix |
-| `INGEST_POLL_INTERVAL_MS` | `10000` | |
+| `ARCHIVE_S3_ACCESS_KEY_ID`, `ARCHIVE_S3_SECRET_ACCESS_KEY` | | Credentials for the bucket |
+| `ARCHIVE_PREFIX` | `raw` | Key prefix of the snapshots |
+| `LIVE_FEED_SOURCE` | `archive` with a bucket, else `direct` | Web server: read the newest snapshot from the archive, or ask ZET |
+| `GTFS_REALTIME_URL` | ZET's feed | Web server in `direct` mode, and the Node collector |
+| `FEED_USER_AGENT` | see above | The same two |
+| `FEED_INTERVAL_MS`, `FEED_TIMEOUT_MS` | `15000`, `8000` | Web server in `direct` mode |
+| `INGEST_POLL_INTERVAL_MS`, `INGEST_FETCH_TIMEOUT_MS` | `15000`, `8000` | Node collector |
 | `INGEST_STATS_INTERVAL_MS` | `60000` | |
 | `INGEST_UPLOAD_TIMEOUT_MS` | `15000` | Limit for one archive request; it is then retried with backoff (1 s to 30 s) |
-| `INGEST_SHUTDOWN_TIMEOUT_MS` | `50000` | Time to flush the buffer after SIGTERM; keep it below `maxShutdownDelaySeconds` in `render.yaml` |
+| `INGEST_SHUTDOWN_TIMEOUT_MS` | `50000` | Time to flush the buffer after SIGTERM |
 
 **Node version and zet.hr's certificate:** the project needs Node ≥ 20; `.nvmrc` pins the major version used on Render (`nvm use` picks it up locally). zet.hr uses a Sectigo R46 root that Node 18's bundled CA list doesn't include, so fetches fail there with `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. If you're stuck on an old Node, point it at the macOS roots:
 
@@ -91,27 +162,26 @@ export NODE_EXTRA_CA_CERTS=~/.macos-roots.pem
 
 ## Deploying to Render
 
-`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with three services in Frankfurt:
+`render.yaml` is a [Render Blueprint](https://render.com/docs/blueprint-spec) with two services in Frankfurt. Neither contacts ZET, which doesn't answer Render's addresses; the [collector](#collector) on Cloudflare fills the bucket they read.
 
 - `zet-web` (web service): the live map, `/analytics` and `/api/vehicles`. Health check at `/healthz`.
-- `zet-ingest` (background worker): `npm run ingest`, archiving to an S3-compatible bucket.
 - `zet-nightly` (cron job, 05:30 UTC): `python -m analytics.nightly`, loads new static GTFS versions and processes every missing service day of the last 28, up to 4 per run, from the bucket back into it. Needs the `standard` plan (2 GB); a full weekday peaks at about 1 GB.
 
-All three use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`derived/` and `gtfs/route_types.json`), so it can have a read-only token.
+Both use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`live/`, `derived/` and `gtfs/route_types.json`), so it can have a read-only token.
 
 One-time setup:
 
 1. Create a bucket (e.g. Cloudflare R2, EU jurisdiction) and an API token with object read + write on that bucket only.
-2. Check the credentials locally before deploying:
+2. Deploy the collector ([Cloudflare Worker](#cloudflare-worker-production)) and wait until its `/status` shows snapshots.
+3. Check the credentials locally before deploying:
    ```bash
-   ARCHIVE_S3_BUCKET=... ARCHIVE_S3_ENDPOINT=... ARCHIVE_S3_ACCESS_KEY_ID=... ARCHIVE_S3_SECRET_ACCESS_KEY=... npm run ingest
-   # in another shell, same env:
-   npm run archive:inspect
+   ARCHIVE_S3_BUCKET=... ARCHIVE_S3_ENDPOINT=... ARCHIVE_S3_ACCESS_KEY_ID=... ARCHIVE_S3_SECRET_ACCESS_KEY=... npm run archive:inspect
    ```
-3. In Render: **New → Blueprint**, pick this repo, and fill in the `ARCHIVE_S3_*` values it prompts for, for each service (they're `sync: false`, so never committed). Render only prompts when a Blueprint is first created: for a service or variable added later, set the values in that service's **Environment** tab. The endpoint is `https://<account>.r2.cloudflarestorage.com`, without the bucket name the R2 dashboard appends (both are accepted, but that's the form to use).
-4. Watch the worker logs for `ingest worker starting` with the S3 archive and `archive reachable`, then a `stats` line every minute with `archived` > 0 and `writeErrors` 0.
+4. In Render: **New → Blueprint**, pick this repo, and fill in the `ARCHIVE_S3_*` values it prompts for, for each service (they're `sync: false`, so never committed). Render only prompts when a Blueprint is first created: for a service or variable added later, set the values in that service's **Environment** tab. The endpoint is `https://<account>.r2.cloudflarestorage.com`, without the bucket name the R2 dashboard appends (both are accepted, but that's the form to use).
 5. After the first night, `zet-nightly`'s log ends with `done in … s` and `/analytics` lists the day. Days that failed are picked up again by the next runs. To catch up sooner, use **Trigger Run** on the cron job; to reprocess one day, run `python -m analytics.nightly --date YYYY-MM-DD` with the bucket's variables set.
 6. Set up the alerts below.
+
+Removing a service from `render.yaml` doesn't delete it on Render. The former `zet-ingest` background worker has to be suspended or deleted by hand.
 
 ### Alerts when data stops
 
@@ -120,7 +190,9 @@ Data that isn't recorded can't be recovered, so set up both:
 - **Within minutes: an uptime monitor on `https://zet.metakermit.com/api/freshness`.** Any service that alerts on an HTTP error works; check every 5 minutes or so. The endpoint answers 200 while fresh data is being archived and 503 when the newest snapshot, or the feed data inside it, is more than 15 minutes old (`FRESHNESS_MAX_AGE_S`, in seconds). The JSON body says which, and when the last snapshot was taken. Don't use it as Render's health check: Render would restart the web service because of a dead feed. That's what `/healthz` is for.
 - **The next morning: Render's failure notifications** (**Integrations → Notifications**, at least "Only failure notifications"). `zet-nightly` exits with status 1 when a day fails, or when nothing was archived for yesterday. Its last log lines list the days processed, failed, and without data. Older days without data are listed but don't fail the job.
 
-Builds run `npm ci`, so `package-lock.json` must stay committed and in sync with `package.json`. On redeploy the worker gets SIGTERM and up to 60 s to flush buffered snapshots.
+The freshness check says that data stopped, and the collector's `/status` says why: the last answer it got from ZET and when it will ask again.
+
+Builds run `npm ci`, so `package-lock.json` must stay committed and in sync with `package.json`.
 
 ## Analytics (proof of concept)
 
@@ -128,7 +200,7 @@ Python jobs in `analytics/` turn the raw archive into per-segment time-loss stat
 
 ```bash
 PYTHON=python3.13 npm run analytics:setup   # once: creates .venv (tested with Python 3.13)
-npm run analytics:static                    # download + load ZET static GTFS into data/gtfs/<feed_version>/
+npm run analytics:static                    # load ZET's static GTFS into data/gtfs/<feed_version>/ (the collector's copy if the store has one, else a download)
 npm run analytics:process -- 2026-10-28     # process one service day into data/derived/2026-10-28/
 npm run analytics:nightly                   # what the cron job runs: static GTFS update + missing days
 npm run dev                                 # then open http://localhost:3000/analytics
@@ -186,9 +258,11 @@ Files in `streets/<map_date>/`:
 
 ## Data Source
 
-The application uses the GTFS real-time feed from ZET:
-- Feed URL: `https://www.zet.hr/gtfs-rt-protobuf`
-- Protocol buffer definition: `proto/gtfs-realtime.proto`
+Vehicle positions and timetables are ZET's published GTFS data:
+- Realtime feed: `https://www.zet.hr/gtfs-rt-protobuf` (protocol buffer definition: `proto/gtfs-realtime.proto`)
+- Static GTFS: `https://www.zet.hr/gtfs-scheduled/latest`
+
+Requests with the user agent `zet-map-collector` come from this project. It is a single client that asks for the realtime feed every 15 seconds and for the static feed twice a day, uses conditional requests, and waits when told to; [How it asks](#how-it-asks) has the details. If you look after ZET's systems and would like it to ask differently, or less often, please [open an issue](https://github.com/metakermit/zet/issues).
 
 ## License
 

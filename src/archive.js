@@ -8,18 +8,7 @@ if (!globalThis.crypto?.subtle) {
     globalThis.crypto = webcrypto;
 }
 
-const pad = (n, width = 2) => String(n).padStart(width, '0');
-
-// raw/YYYY/MM/DD/HH/YYYYMMDDTHHMMSSZ.pb.gz, all in UTC (fetch time).
-export function snapshotKey(date, prefix = 'raw') {
-    const y = date.getUTCFullYear();
-    const mo = pad(date.getUTCMonth() + 1);
-    const d = pad(date.getUTCDate());
-    const h = pad(date.getUTCHours());
-    const mi = pad(date.getUTCMinutes());
-    const s = pad(date.getUTCSeconds());
-    return `${prefix}/${y}/${mo}/${d}/${h}/${y}${mo}${d}T${h}${mi}${s}Z.pb.gz`;
-}
+export { snapshotKey, LATEST_KEY, STATIC_ZIP_KEY, STATIC_META_KEY } from './snapshot-key.js';
 
 class FileArchive {
     constructor(rootDir) {

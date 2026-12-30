@@ -1,0 +1,19 @@
+{
+	"name": "zet-collector",
+	"private": true,
+	"type": "module",
+	"description": "Cloudflare Worker that polls ZET's feeds politely and archives them to R2",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build",
+		"deploy": "cf deploy"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "^2.0.0",
+		"cf": "^1.4.0",
+		"vite": "^8.4.0"
+	},
+	"engines": {
+		"node": "^22.19.0 || ^24.11.0 || >=26.0.0"
+	}
+}

@@ -110,8 +110,8 @@ def main():
     print(f"store: {store.description}", flush=True)
 
     # Loading every night keeps one version per published feed, so each day is
-    # matched against the schedule that was valid then. A failed download isn't
-    # fatal: the day can still use a feed loaded earlier.
+    # matched against the schedule that was valid then. The zip is the collector's
+    # copy in the store. Not having one isn't fatal: the day can still use a feed loaded earlier.
     if run_module("static_gtfs") != 0:
         print("warning: static GTFS update failed, using loaded versions", file=sys.stderr, flush=True)
 
@@ -152,7 +152,7 @@ def main():
 
     if failed or yesterday in no_data:
         raise SystemExit(f"{len(failed)} day(s) failed" if failed else
-                         f"nothing archived for {yesterday}: check the ingest worker and ZET's feed")
+                         f"nothing archived for {yesterday}: check the collector and ZET's feed")
 
 
 if __name__ == "__main__":

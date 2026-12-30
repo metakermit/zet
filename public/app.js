@@ -200,6 +200,7 @@ async function updateVehiclePositions() {
     }
 }
 
-// Poll every 5 seconds; the server fetches the feed at most every 10
+// Poll every 5 seconds. The server re-reads the collector's newest snapshot at most that often;
+// the collector asks ZET every 15 seconds or so.
 updateVehiclePositions();
 setInterval(updateVehiclePositions, 5000);

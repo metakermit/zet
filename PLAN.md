@@ -29,40 +29,44 @@ Other tracked metrics:
 This is the target. Today the jobs write files to R2 and the web service reads them from there; there is no Postgres yet.
 
 ```
-ZET GTFS-RT feed ──► ingest worker ──► raw .pb archive (R2/B2)
-                         │                    │
-                         ▼                    ▼
-Static GTFS + OSM ──► segment loader ──► nightly processing jobs ──► Postgres + PostGIS ──► dashboard
+ZET GTFS-RT feed ──► collector (Cloudflare) ──► raw .pb archive + newest snapshot (R2) ──► live map
+ZET static GTFS ──►        │                            │
+                           ▼                            ▼
+              OSM ──► segment loader ──► nightly processing jobs ──► Postgres + PostGIS ──► dashboard
 ```
 
-### Hosting: Render (moved from Vercel)
+Only the collector talks to ZET. Everything else reads what it wrote to the bucket.
 
-Vercel can't run an always-on process. Background options there are time-limited functions (default 300 s), and Hobby cron runs only once a day. Render runs everything in one place:
+### Hosting: Render, with the collector on Cloudflare
 
-| Component | Render service | Notes |
+Vercel can't run an always-on process. Background options there are time-limited functions (default 300 s), and Hobby cron runs only once a day. Render runs the web service and the processing; the collector moved to Cloudflare on 2026-12-30, because ZET stopped answering Render's addresses (see [Current status](#current-status-2026-12-30)):
+
+| Component | Where | Notes |
 |---|---|---|
-| Live map + dashboard + API | Web service | The existing Express app |
-| Ingest worker | Background worker | Long-running; polls the feed |
-| Nightly processing | Cron job | Billed per minute while it runs |
+| Live map + dashboard + API | Render web service | The existing Express app |
+| Collector | Cloudflare Worker + Durable Object | Polls ZET on the object's alarm; writes to R2 through a binding |
+| Nightly processing | Render cron job | Billed per minute while it runs |
 | Database | Render Postgres | PostGIS enabled; not created yet |
-| Raw archive | — | Render has no object storage; use Cloudflare R2 or Backblaze B2 |
+| Raw archive | Cloudflare R2 | Render has no object storage |
 
-Expected cost is about $20–25/month at the smallest tiers. Everything runs in Frankfurt.
+Render's part runs in Frankfurt; the Durable Object is placed in eastern Europe.
 
 **TimescaleDB:** Render offers it without the community-licensed features, which as far as we know includes compression and continuous aggregates. **We don't depend on Timescale.** Raw pings live in the archive, and aggregates are computed by our own nightly jobs, so plain Postgres + PostGIS is enough.
 
-Side benefit: the web service can serve the worker's latest snapshot, so ZET is polled from a single place instead of per request.
+The web service serves the collector's newest snapshot, so ZET is polled from a single place instead of per visitor.
 
-### Ingest worker
+### Collector
 
-- One loop, no task queue. Poll the GTFS-RT feed every ~10 s; the actual ZET refresh rate still needs measuring.
-- Write every raw protobuf snapshot to object storage (e.g. `raw/YYYY/MM/DD/HH/<ts>.pb`). **This is the source of truth.** The method will change, and only raw data lets us recompute history. Volume is a few GB per month compressed.
+- One loop, no task queue, and exactly one instance. It is the only code that contacts ZET, and it follows `src/polite-feed.js`: a named client, conditional requests, waits set by ZET's answers (README, "How it asks").
+- Poll the GTFS-RT feed every 15 s. ZET publishes about every 10 s, so this keeps two snapshots out of three and costs ZET 4 requests a minute. `POLL_INTERVAL_S` in `collector/cloudflare.config.ts` changes it; 10 would record every snapshot. See the open question below.
+- Write every new raw protobuf snapshot to object storage (`raw/YYYY/MM/DD/HH/<ts>.pb.gz`). **This is the source of truth.** The method will change, and only raw data lets us recompute history. Volume is a few GB per month compressed.
+- Also write the newest snapshot to `live/latest.pb.gz` for the live map, and ZET's static GTFS zip to `gtfs-static/` for the nightly job.
 - Optionally also insert decoded positions into Postgres for fast access to recent data.
-- **Start this first.** Every day without it is data we can't get back.
+- **Keep this running above all.** Every day without it is data we can't get back.
 
 ### Static GTFS + segment loader
 
-- Load ZET's static GTFS (`routes`, `trips`, `stops`, `stop_times`, `shapes`) **versioned per feed**, so realtime `tripId`s are matched against the schedule that was valid at the time.
+- Load ZET's static GTFS (`routes`, `trips`, `stops`, `stop_times`, `shapes`), from the collector's copy in the bucket, **versioned per feed**, so realtime `tripId`s are matched against the schedule that was valid at the time.
 - Store shapes in HTRS96/TM (**EPSG:3765**) so distances are in metres.
 - Two segment models:
   - **stop-to-stop**: aligns with the schedule, used for punctuality
@@ -105,6 +109,7 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 - ~~Actual refresh rate of the ZET GTFS-RT feed, and whether it carries TripUpdates~~: first measurement (2026-10-28, evening) shows the header timestamp advancing every ~11–12 s, and each vehicle's own timestamp every ~11 s (median; p90 21 s). The feed carries TripUpdates (~480, mostly 1–2 stop_time_updates each) alongside VehiclePositions (~300). Snapshots are ~21 KB gzipped, so ~4–5 GB/month. Confirm over a full day from the ingest stats.
 - ~~Whether realtime `tripId`s match static GTFS~~: 289/289 matched feed 000397, and pings carry `start_date`. Keep watching across feed changes.
+- **How often to ask for the feed.** Since 2026-12-30 the collector asks every 15 s instead of 10, to stay well inside what ZET tolerates after the block. Pings are therefore 11 to 22 s apart instead of about 11, which makes the dwell/stopped/running split coarser (each interval between pings is one category) and differs from the days recorded before. Check the effect on the first days, and ask ZET what rate they are happy with; if 10 s is fine, set `POLL_INTERVAL_S` back.
 - How often ZET publishes new static GTFS. So far: 000397 published 2026-10-21, 000398 valid from 2026-11-09, 000399 from 2026-12-09, 000400 loaded 2026-12-19 (the URL is `https://www.zet.hr/gtfs-scheduled/latest`).
 - ~~Whether `occupancyStatus` is ever populated~~: not populated, nor are `speed`, `bearing`, `currentStatus`, `congestionLevel` or vehicle labels. Stopped time has to be inferred from movement.
 - Static GTFS has no `shape_dist_traveled`; stop positions along shapes are computed (median offset 0.6 m; one stop at 0,0 and ~20 more than 60 m off, flagged on segments).
@@ -115,7 +120,7 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 Update this section when something here changes; it is where to look before picking up work.
 
-**Running on Render:** the web service, the ingest worker and the nightly job, with the archive and all outputs in R2. Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types, by stop-to-stop segment or by street piece with lines combined.
+**Running on Render:** the web service and the nightly job, with the archive and all outputs in R2. **Running on Cloudflare:** the collector, since 2026-12-30 17:35 UTC. It replaced the Render ingest worker after five days without recording (below). Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types, by stop-to-stop segment or by street piece with lines combined.
 
 **Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
@@ -128,12 +133,32 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 | 13 Nov | Partial: recording started at 12:38 UTC |
 | 16 Dec | Raw data exists, not processed yet. The next nightly run should pick it up |
 | 25 Dec | Partial: mostly missing 16:00–18:00 UTC, and nothing after 20:23 UTC |
-| From 26 Dec | No data. The worker's requests to the feed time out; not resolved as of 30 Dec. This can't be recovered |
+| 26–29 Dec | No data. This can't be recovered |
+| 30 Dec | Partial: recording resumed at 17:35 UTC |
 
-- While recording is down, `/api/freshness` answers 503 and `zet-nightly` exits with status 1 because yesterday has no data. Both are expected.
+- Whenever recording is down, `/api/freshness` answers 503, the live map is empty and `zet-nightly` exits with status 1 because yesterday has no data. All three are expected.
+- From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
 - On 30 December only 11, 14 and 15 December had lane and signal tags. The other processed days need reprocessing to get them; [#16](https://github.com/metakermit/zet/pull/16) makes the nightly job do that within its 28-day look-back.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
+
+### ZET stopped answering Render (25 December)
+
+Since 2026-12-25 20:23 UTC every connection from Render to zet.hr times out, for the ingest worker, the web service and the nightly static download alike; the feed answers from elsewhere. In the two days before, the worker had got a few HTTP 429s, and on 25 December half an hour of HTTP 500s, and it kept asking every 10 s through all of it and through five days of the block. Whether the block is aimed at this project or at Render's shared addresses isn't known.
+
+What changed in response (2026-12-30):
+
+- **One collector, on Cloudflare** (`collector/`), where a test on 30 December got answers from both of ZET's URLs. The web service and the nightly job no longer contact ZET; they read `live/latest.pb.gz` and `gtfs-static/latest.zip` from the bucket.
+- **It asks politely** (`src/polite-feed.js`): named user agent with a link, conditional requests, 15 s instead of 10, `Retry-After` honoured, a lasting slower pace after a 429, exponential backoff from errors, and hours between tries when refused.
+- `zet-ingest` is gone from `render.yaml`. `worker/ingest.js` stays as a Node collector for local use or a machine of one's own, by the same rules.
+
+Done on 30 December: the collector is deployed (first snapshot 17:35:46 UTC, static zip copied), and `zet-ingest` on Render is suspended (last request 17:33:05 UTC). The suspended service still exists and can be deleted.
+
+To do:
+
+1. Write to ZET: say what the project does and how often it asks, and ask whether that is fine. Cloudflare's addresses are shared too, so the same block can happen there.
+2. Watch the collector's CPU time on Cloudflare's free plan (10 ms per run). The first runs took about 4 ms, 9 ms at most, and none was cut off. Move to the paid Workers plan if that changes.
+3. Check the first recorded days at 15 s against earlier ones (open question above).
 
 ### Static feeds seen
 
