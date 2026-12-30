@@ -18,6 +18,7 @@ import pandas as pd
 
 from . import LOCAL_TZ, METHOD_VERSION
 from . import store as stores
+from .day_types import day_type as day_type_of
 from .geo import dense_shape, to_metric
 from .pings import read_pings
 from .static_gtfs import version_for
@@ -281,7 +282,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
                     stopped_s=("stopped_s", "sum"), running_s=("running_s", "sum"), lost_s=("lost_s", "sum"),
                     excess_running_s=("excess_running_s", "sum"), delay_growth_s=("delay_growth_s", "sum"),
                     median_duration_s=("duration_s", "median"))
-    day_type = {5: "saturday", 6: "sunday"}.get(datetime.strptime(service_date, "%Y%m%d").weekday(), "weekday")
+    day_type = day_type_of(datetime.strptime(service_date, "%Y%m%d").date())
     bins = good.groupby(["segment_id", "bin15"]).agg(**agg_cols).reset_index()
     bins["day_type"] = day_type
     bins["method_version"] = METHOD_VERSION
@@ -347,6 +348,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     sched_total = trav["scheduled_s"].sum()
     summary = {
         "service_date": service_date,
+        "day_type": day_type,
         "method_version": METHOD_VERSION,
         "static_feed_version": static.version,
         "processed_at": datetime.now(ZoneInfo("UTC")).isoformat(),

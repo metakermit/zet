@@ -43,7 +43,13 @@
         .sub { color: var(--ink-2); font-size: 13px; margin: 0 0 12px; }
         .filters { display: flex; flex-wrap: wrap; gap: 8px; }
         .filters label { font-size: 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 3px; }
-        select { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
+        select, input[type=date] { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
+        .presets { display: flex; gap: 6px; margin: 8px 0; }
+        .presets button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; }
+        .presets button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
+        .period { font-size: 12.5px; color: var(--ink-2); line-height: 1.45; margin: 8px 0 12px; }
+        .period strong { color: var(--ink); font-weight: 600; }
+        .loading #map, .loading .results { opacity: 0.45; }
         .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
         .tile { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
         .tile .v { font-size: 20px; font-weight: 600; }
@@ -90,9 +96,28 @@
         <h1>Where ZET loses time</h1>
         <p class="sub">Time lost = stopped away from stops + running slower than free flow. <a href="/">Live map</a></p>
         <div class="filters">
-            <label>Day <select id="day"></select></label>
-            <label>From <select id="from"></select></label>
-            <label>To <select id="to"></select></label>
+            <label>First day <input type="date" id="day-from" required></label>
+            <label>Last day <input type="date" id="day-to" required></label>
+            <label>Day type
+                <select id="types">
+                    <option value="weekday,saturday,sunday,holiday">All days</option>
+                    <option value="weekday">Weekdays</option>
+                    <option value="saturday,sunday">Weekends</option>
+                    <option value="saturday">Saturdays</option>
+                    <option value="sunday">Sundays</option>
+                    <option value="holiday">Public holidays</option>
+                </select>
+            </label>
+        </div>
+        <div class="presets" id="presets">
+            <button type="button" data-days="1">Latest day</button>
+            <button type="button" data-days="7">Last 7 days</button>
+            <button type="button" data-days="28">Last 4 weeks</button>
+        </div>
+        <p class="period" id="period" role="status"></p>
+        <div class="filters">
+            <label>From hour <select id="from"></select></label>
+            <label>To hour <select id="to"></select></label>
             <label>Mode
                 <select id="mode">
                     <option value="all">All</option>
@@ -109,26 +134,28 @@
             </label>
         </div>
 
+        <div class="results">
         <div class="tiles">
-            <div class="tile"><div class="v" id="t-lost">–</div><div class="l">vehicle-hours lost</div></div>
-            <div class="tile"><div class="v" id="t-trav">–</div><div class="l">segment traversals</div></div>
-            <div class="tile"><div class="v" id="t-km">–</div><div class="l">km driven (day)</div></div>
+            <div class="tile"><div class="v" id="t-lost">–</div><div class="l">vehicle-hours lost<span class="per-day"></span></div></div>
+            <div class="tile"><div class="v" id="t-trav">–</div><div class="l">segment traversals<span class="per-day"></span></div></div>
+            <div class="tile"><div class="v" id="t-km">–</div><div class="l">km driven<span class="per-day"></span>, all hours</div></div>
         </div>
         <h2>Where the time goes</h2>
         <div class="split" id="split"></div>
         <div class="split-legend" id="split-legend"></div>
 
-        <h2>Vehicles in service</h2>
+        <h2>Vehicles in service<span class="mean-day"></span></h2>
         <div class="chart" id="vpm"></div>
 
-        <h2>Top 20 segments by time lost</h2>
+        <h2>Worst 20 segments by time lost<span class="per-day"></span></h2>
         <ol class="top" id="top"></ol>
 
-        <h2>Routes</h2>
+        <h2>Routes<span class="mean-day"></span></h2>
         <div class="table-wrap"><table id="routes"></table></div>
 
         <h2>Data quality</h2>
         <div class="note" id="quality"></div>
+        </div>
     </aside>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

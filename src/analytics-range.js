@@ -1,0 +1,156 @@
+import { DAY_TYPES, dayType, datesBetween, holidayName } from './day-types.js';
+
+// Combines the nightly job's per-day outputs into one summary + GeoJSON of the same shape as a
+// single day's. All values are sums over the included days; `range.included.length` turns them
+// into per-day averages. Nothing here is written back: derived/<date>/ stays the only source.
+
+export const MAX_RANGE_DAYS = 100;
+const FETCH_CONCURRENCY = 2; // a day's GeoJSON is a few MB; the web service has 512 MB
+const PARTIAL_DAY_SHARE = 0.7; // fewer snapshots than this share of the range's median: incomplete day
+
+const median = (values) => {
+    const v = [...values].sort((a, b) => a - b);
+    return v.length ? v[Math.floor(v.length / 2)] : 0;
+};
+
+async function mapLimit(items, limit, fn) {
+    const out = new Array(items.length);
+    let next = 0;
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            out[i] = await fn(items[i], i);
+        }
+    }));
+    return out;
+}
+
+// Different methods give numbers that can't be added up. Keep the one most days use; ties go to the newest day's.
+export function pickMethod(days) {
+    const counts = new Map();
+    for (const { method } of days) counts.set(method, (counts.get(method) || 0) + 1);
+    let best = null;
+    for (const { method } of days) if (best === null || counts.get(method) >= counts.get(best)) best = method;
+    return best;
+}
+
+// Adds a day's features (oldest day first) to `segments`: id -> { feature, h }.
+// Names, geometry, tags and free flow come from the newest day that has the segment.
+export function addFeatures(segments, features) {
+    for (const f of features) {
+        const { h, ...properties } = f.properties;
+        const seen = segments.get(properties.id);
+        const hours = seen?.h ?? {};
+        for (const [hour, row] of Object.entries(h)) {
+            const acc = (hours[hour] ??= []);
+            for (let i = 0; i < row.length; i++) acc[i] = (acc[i] ?? 0) + row[i];
+        }
+        segments.set(properties.id, { feature: { type: f.type, geometry: f.geometry, properties }, h: hours });
+    }
+}
+
+const sum = (rows, get) => rows.reduce((t, r) => t + (get(r) ?? 0), 0);
+const round = (v, digits) => Math.round(v * 10 ** digits) / 10 ** digits;
+
+function weightedMean(rows, key, digits) {
+    const known = rows.filter((r) => r[key] != null);
+    const weight = sum(known, (r) => r.trips);
+    return weight ? round(sum(known, (r) => r[key] * r.trips) / weight, digits) : null;
+}
+
+// Summaries oldest first.
+export function mergeSummaries(summaries) {
+    const last = summaries[summaries.length - 1];
+
+    const minutes = new Map();
+    for (const s of summaries) {
+        for (const m of s.vehicles_per_minute) {
+            const acc = minutes.get(m.t) ?? { t: m.t, minute: m.minute, total: 0, days: 0 };
+            acc.total += m.vehicles;
+            acc.days++;
+            minutes.set(m.t, acc);
+        }
+    }
+
+    const byRoute = new Map();
+    for (const s of summaries) {
+        for (const r of s.routes) byRoute.set(r.route_id, [...(byRoute.get(r.route_id) ?? []), r]);
+    }
+
+    const coverage = {};
+    for (const s of summaries) {
+        for (const [k, v] of Object.entries(s.coverage)) if (typeof v === 'number') coverage[k] = (coverage[k] ?? 0) + v;
+    }
+
+    const versions = [...new Set(summaries.map((s) => s.static_feed_version))];
+    const scheduled = summaries.filter((s) => s.observed_vs_scheduled != null);
+    return {
+        method_version: last.method_version,
+        static_feed_version: versions.join(', '),
+        coverage,
+        traversals: sum(summaries, (s) => s.traversals),
+        traversals_good: sum(summaries, (s) => s.traversals_good),
+        free_flow: last.free_flow,
+        km_driven: round(sum(summaries, (s) => s.km_driven), 1),
+        observed_vs_scheduled: scheduled.length
+            ? round(sum(scheduled, (s) => s.observed_vs_scheduled * s.traversals) / (sum(scheduled, (s) => s.traversals) || 1), 3)
+            : null,
+        // Mean over the days that have data for that minute, so a gap on one day doesn't look like fewer vehicles.
+        vehicles_per_minute: [...minutes.values()].sort((a, b) => a.t - b.t)
+            .map((m) => ({ t: m.t, minute: m.minute, vehicles: round(m.total / m.days, 1) })),
+        routes: [...byRoute.values()].map((rows) => ({
+            ...rows[rows.length - 1],
+            trips: sum(rows, (r) => r.trips),
+            km: round(sum(rows, (r) => r.km), 1),
+            lost_h: round(sum(rows, (r) => r.lost_h), 2),
+            dwell_h: round(sum(rows, (r) => r.dwell_h), 2),
+            // Percentiles can't be combined exactly from daily values: trip-weighted means of the daily figures.
+            median_delay_s: weightedMean(rows, 'median_delay_s', 0),
+            p90_delay_s: weightedMean(rows, 'p90_delay_s', 0),
+            headway_cv: weightedMean(rows, 'headway_cv', 2),
+        })),
+    };
+}
+
+/**
+ * from, to: YYYY-MM-DD, inclusive. types: day types to include. available: all processed days.
+ * getJson(key): parsed object from the archive.
+ */
+export async function loadRange({ from, to, types = DAY_TYPES, available, getJson }) {
+    const processed = new Set(available);
+    const wanted = datesBetween(from, to).filter((d) => types.includes(dayType(d)));
+    // Dates outside the archive's lifetime were never expected, so they aren't "missing".
+    const first = available.reduce((a, b) => (a < b ? a : b), '9999');
+    const last = available.reduce((a, b) => (a > b ? a : b), '');
+    const missing = wanted.filter((d) => !processed.has(d) && d > first && d < last);
+
+    const found = await mapLimit(wanted.filter((d) => processed.has(d)), FETCH_CONCURRENCY, async (day) => {
+        const summary = await getJson(`derived/${day}/summary.json`);
+        return { day, summary, method: summary.method_version };
+    });
+    const method = pickMethod(found);
+    const included = found.filter((d) => d.method === method);
+
+    const typical = median(included.map((d) => d.summary.coverage.snapshots));
+    const range = {
+        from, to, types, missing,
+        included: included.map(({ day }) => ({ day, type: dayType(day), holiday: holidayName(day) })),
+        other_method: found.filter((d) => d.method !== method).map(({ day, method: m }) => ({ day, method_version: m })),
+        partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
+    };
+    if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };
+
+    // Fetch in parallel but add in date order, dropping each day once it's added.
+    const segments = new Map();
+    for (let i = 0; i < included.length; i += FETCH_CONCURRENCY) {
+        const batch = await Promise.all(included.slice(i, i + FETCH_CONCURRENCY)
+            .map(({ day }) => getJson(`derived/${day}/segments.geojson`)));
+        for (const g of batch) addFeatures(segments, g.features);
+    }
+    const features = [...segments.values()].map(({ feature, h }) => ({ ...feature, properties: { ...feature.properties, h } }));
+    return {
+        range,
+        summary: mergeSummaries(included.map((d) => d.summary)),
+        segments: { type: 'FeatureCollection', features },
+    };
+}

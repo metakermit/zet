@@ -124,6 +124,8 @@ What it does, per service day (see PLAN.md for the reasoning):
 5. Free-flow running time is the 15th percentile over the trailing 28 days of processed days. **Time lost = stopped elsewhere + max(0, running − free flow).**
 6. Punctuality (passing time vs scheduled departure), delay growth per segment, headway CV per route and hour, vehicles in service per minute, km driven.
 
+`/analytics` combines any range of up to 100 days, filtered by day type: weekday, Saturday, Sunday or Croatian public holiday (`analytics/holidays.json`; a holiday counts as one whatever day it falls on). The web service adds up the per-day outputs on request (`GET /api/analytics/range?from=&to=&types=`), so no extra files or backfill are needed, and the page shows averages per included day. It lists days that are missing or only partly recorded. If the range mixes `method_version`s, only the days using the most common one are included and the others are named; reprocess those to bring them in.
+
 ## Data Source
 
 The application uses the GTFS real-time feed from ZET:

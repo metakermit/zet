@@ -1,0 +1,21 @@
+{
+  "comment": "Croatian public holidays (in force since 2020). Read by analytics/day_types.py and src/day-types.js.",
+  "fixed": {
+    "01-01": "New Year's Day",
+    "01-06": "Epiphany",
+    "05-01": "Labour Day",
+    "05-30": "Statehood Day",
+    "06-22": "Anti-Fascist Struggle Day",
+    "08-05": "Victory Day",
+    "08-15": "Assumption",
+    "11-01": "All Saints' Day",
+    "11-18": "Remembrance Day",
+    "12-25": "Christmas Day",
+    "12-26": "St Stephen's Day"
+  },
+  "days_after_easter": {
+    "0": "Easter Sunday",
+    "1": "Easter Monday",
+    "60": "Corpus Christi"
+  }
+}
