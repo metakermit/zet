@@ -66,7 +66,7 @@ class TestMain:
             days = []
 
             def run_module(name, *args):
-                if name in ("static_gtfs", "osm"):
+                if name in ("static_gtfs", "osm", "streets"):
                     return 1  # zet.hr or OpenStreetMap unreachable must not stop the job
                 days.append(args[0])
                 return codes[len(days) - 1]

@@ -110,6 +110,10 @@ def main():
         print(f"missing days: {', '.join(missing) or 'none'}", flush=True)
     processed, no_data, failed = catch_up(missing, yesterday, args.limit, process)
 
+    # Match ZET's routes to a saved OpenStreetMap network, once per feed. Nothing depends on it yet.
+    if run_module("streets") != 0:
+        print("warning: matching routes to streets failed, trying again next run", file=sys.stderr, flush=True)
+
     waiting = [d for d in missing if d not in {*processed, *no_data, *failed}]
     for label, days in [("processed", processed), ("no data archived", no_data), ("FAILED", failed),
                         ("left for the next run", waiting)]:

@@ -62,7 +62,7 @@ Side benefit: the web service can serve the worker's latest snapshot, so ZET is 
 - Store shapes in HTRS96/TM (**EPSG:3765**) so distances are in metres.
 - Two segment models:
   - **stop-to-stop**: aligns with the schedule, used for punctuality
-  - **fixed 100–200 m pieces of street**: localises problems; a tram line and a bus line on the same street share them
+  - **fixed pieces of street, about 200 m**: localises problems and combines all trams, or all buses, going the same way along a street. Pieces are cut from one saved copy of the OpenStreetMap network that ZET's shapes are matched to (`analytics/streets.py`), so they stay the same across feeds. Status: the matching is being checked; pieces, processing and dashboard come after.
 - Tag segments with separation status and signal count from OSM.
 - `routes.txt` `route_type` replaces the current "route number < 100 means tram" guess in the live map.
 
