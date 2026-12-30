@@ -111,7 +111,7 @@ Settings are in `collector/cloudflare.config.ts`:
 | `COLLECTOR_ENABLED` | `true` | `false` stops all requests to ZET with the next deploy |
 | `FEED_URL`, `STATIC_URL`, `ARCHIVE_PREFIX` | ZET's URLs, `raw` | |
 
-At 15 seconds it runs 5,760 times a day and writes two objects per snapshot. Cloudflare's free plan allows 100,000 Durable Object requests a day but only 10 ms of CPU per run; if runs get cut off for CPU, it needs the paid Workers plan. CPU use hasn't been measured in production yet.
+At 15 seconds it runs 5,760 times a day and writes two objects per snapshot. Cloudflare's free plan allows 100,000 Durable Object requests a day but only 10 ms of CPU per run; if runs get cut off for CPU, it needs the paid Workers plan. In its first minutes in production (30 December 2026) a run took about 4 ms of CPU and 9 ms at most, so there is little room to spare.
 
 To work on it locally, without ZET and without the real bucket:
 

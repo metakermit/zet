@@ -120,7 +120,7 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 Update this section when something here changes; it is where to look before picking up work.
 
-**Running on Render:** the web service and the nightly job, with the archive and all outputs in R2. **Recording is down** since 25 December (below); the Cloudflare collector that replaces the Render ingest worker is written but not deployed. Phase 1 was done until then. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types.
+**Running on Render:** the web service and the nightly job, with the archive and all outputs in R2. **Running on Cloudflare:** the collector, since 2026-12-30 17:35 UTC. It replaced the Render ingest worker after five days without recording (below). Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types.
 
 **Not built:** Postgres + PostGIS tables, a dashboard view of the 200 m street pieces (the nightly job times rides on them), and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
@@ -133,10 +133,11 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 | 13 Nov | Partial: recording started at 12:38 UTC |
 | 16 Dec | Raw data exists, not processed yet. The next nightly run should pick it up |
 | 25 Dec | Partial: mostly missing 16:00–18:00 UTC, and nothing after 20:23 UTC |
-| From 26 Dec | No data, until the new collector is deployed. This can't be recovered |
+| 26–29 Dec | No data. This can't be recovered |
+| 30 Dec | Partial: recording resumed at 17:35 UTC |
 
-- While recording is down, `/api/freshness` answers 503, the live map is empty and `zet-nightly` exits with status 1 because yesterday has no data. All three are expected.
-- From the first day of the new collector, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
+- Whenever recording is down, `/api/freshness` answers 503, the live map is empty and `zet-nightly` exits with status 1 because yesterday has no data. All three are expected.
+- From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
 - On 30 December only 11, 14 and 15 December had lane and signal tags. The other processed days need reprocessing to get them; [#16](https://github.com/metakermit/zet/pull/16) makes the nightly job do that within its 28-day look-back.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
@@ -151,12 +152,13 @@ What changed in response (2026-12-30):
 - **It asks politely** (`src/polite-feed.js`): named user agent with a link, conditional requests, 15 s instead of 10, `Retry-After` honoured, a lasting slower pace after a 429, exponential backoff from errors, and hours between tries when refused.
 - `zet-ingest` is gone from `render.yaml`. `worker/ingest.js` stays as a Node collector for local use or a machine of one's own, by the same rules.
 
+Done on 30 December: the collector is deployed (first snapshot 17:35:46 UTC, static zip copied), and `zet-ingest` on Render is suspended (last request 17:33:05 UTC). The suspended service still exists and can be deleted.
+
 To do:
 
-1. Deploy the collector (`npm run collector:setup`, then `npx cf auth login` and `npx cf deploy` in `collector/`), check its `/status`, then suspend or delete `zet-ingest` on Render.
-2. Write to ZET: say what the project does and how often it asks, and ask whether that is fine. Cloudflare's addresses are shared too, so the same block can happen there.
-3. Watch the collector's CPU time on Cloudflare's free plan (10 ms per run); move to the paid Workers plan if runs are cut off.
-4. Check the first recorded days at 15 s against earlier ones (open question above).
+1. Write to ZET: say what the project does and how often it asks, and ask whether that is fine. Cloudflare's addresses are shared too, so the same block can happen there.
+2. Watch the collector's CPU time on Cloudflare's free plan (10 ms per run). The first runs took about 4 ms, 9 ms at most, and none was cut off. Move to the paid Workers plan if that changes.
+3. Check the first recorded days at 15 s against earlier ones (open question above).
 
 ### Static feeds seen
 
