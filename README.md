@@ -162,9 +162,17 @@ Signals are counted once per junction (nodes within 50 m along the route), inclu
 
 Lane and signal data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
 
-### Matching routes to streets
+### Street pieces shared by lines
 
-`python -m analytics.streets` matches every ZET route shape to one saved copy of OpenStreetMap's streets and tram tracks, so lines that share a street can later be combined. The nightly job does it once per feed version. For now it only measures how well the match works; processing and the dashboard don't use it. It writes to `streets/<map_date>/`:
+Stop-to-stop segments only combine lines that stop at the same two platforms. Street pieces of about 200 m combine all trams, or all buses, going the same way along a street. The nightly job makes them once per feed version (`python -m analytics.streets`) and then times every ride on them, next to the stop-to-stop figures. The dashboard doesn't show them yet.
+
+1. Every ZET route shape is matched to one saved copy of OpenStreetMap's streets and tram tracks. Where ZET draws a shape as straight hops across blocks, the shortest way by street between the ends of each hop is used, and vehicles are followed along that.
+2. The streets used are cut into pieces (`analytics/pieces.py`). Existing pieces never change: a new feed only adds pieces for streets no line used before. A new map (`python -m analytics.osm --new-map`) starts over, and past days then need reprocessing.
+3. `derived/<date>/` gets `street_traversals.parquet` (one row per ride and piece), `streets.geojson` (hourly sums per piece, laid out like `segments.geojson`) and `street_lines.json` (the same sums per line). A ride over part of a piece counts as that part in `n`. There is no schedule per piece, so delay growth is 0. Free flow is the 15th percentile of the time per metre.
+
+Files in `streets/<map_date>/`:
+
+- `pieces.parquet`, `edges.parquet`, `shape_pieces-<feed>.parquet`, `redrawn-<feed>.parquet`, `pieces-<feed>.json`: the pieces, where they run, and which shapes were redrawn.
 
 - `match-<feed>.json`: the share of route length that fits (matched within 15 m and connected to the stretch before it), per mode, plus the worst lines.
 - `misses-<feed>.geojson`: the stretches that don't fit, with their lines, to look at on a map.

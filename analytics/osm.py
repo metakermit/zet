@@ -144,14 +144,14 @@ def segment_status(shares):
 class Ways:
     """OSM ways near the network, searchable by position and direction."""
 
-    def __init__(self, elements, near):
+    def __init__(self, elements, near, within=ROAD_SEARCH_M + MATCH_M):
         self.ids, self.tags, self.nodes, lines = [], [], [], []
         for e in elements:
             if e["type"] != "way" or len(e.get("geometry", [])) < 2:
                 continue
             x, y = to_metric([p["lon"] for p in e["geometry"]], [p["lat"] for p in e["geometry"]])
             line = shapely.LineString(np.column_stack([x, y]))
-            if not len(near.query(line, predicate="dwithin", distance=ROAD_SEARCH_M + MATCH_M)):
+            if not len(near.query(line, predicate="dwithin", distance=within)):
                 continue
             self.ids.append(e.get("id", 0))
             self.tags.append(e["tags"])
