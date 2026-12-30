@@ -89,12 +89,6 @@ new L.Control.Locate().addTo(map);
 // Store vehicle markers
 const vehicleMarkers = new Map();
 
-// Initialize location marker
-let locationMarker = null;
-let locationCircle = null;
-let isWatchingLocation = false;
-let locationWatchId = null;
-
 // Custom vehicle icons
 const vehicleIcons = {
     tram: (routeId) => L.divIcon({
@@ -117,22 +111,8 @@ const vehicleIcons = {
     })
 };
 
-// Function to determine vehicle type based on route number
-function getVehicleType(vehicle) {
-    // Try to get route ID from trip information
-    const routeId = vehicle.trip?.routeId;
-    if (routeId) {
-        const routeNumber = parseInt(routeId);
-        return (routeNumber < 100) ? 'tram' : 'bus';
-    }
-    
-    // Fallback to always bus
-    return 'bus';
-}
-
 // Function to create popup content
 function createPopupContent(vehicle) {
-    const vehicleType = getVehicleType(vehicle);
     const lineNumber = vehicle.trip?.routeId || vehicle.label || vehicle.vehicleId;
     
     // Format speed in km/h if available
@@ -157,7 +137,7 @@ function createPopupContent(vehicle) {
 
     // Build the popup content with only available fields
     const fields = [
-        `<h3>${vehicleType === 'tram' ? 'Tram' : 'Bus'} Line ${lineNumber}</h3>`,
+        `<h3>${vehicle.type === 'tram' ? 'Tram' : 'Bus'} Line ${lineNumber}</h3>`,
         vehicle.vehicleId && `<p>Vehicle ID: ${vehicle.vehicleId}</p>`,
         vehicle.trip?.routeId && `<p>Route ID: ${vehicle.trip.routeId}</p>`,
         vehicle.trip?.tripId && `<p>Trip ID: ${vehicle.trip.tripId}</p>`,
@@ -177,11 +157,13 @@ function createPopupContent(vehicle) {
 async function updateVehiclePositions() {
     try {
         const response = await fetch('/api/vehicles');
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const vehicles = await response.json();
 
         // Remove vehicles that are no longer in the feed
+        const ids = new Set(vehicles.map(v => v.id));
         for (const [id, marker] of vehicleMarkers) {
-            if (!vehicles.find(v => v.id === id)) {
+            if (!ids.has(id)) {
                 marker.remove();
                 vehicleMarkers.delete(id);
             }
@@ -193,22 +175,24 @@ async function updateVehiclePositions() {
 
             const position = [vehicle.position.latitude, vehicle.position.longitude];
             const popupContent = createPopupContent(vehicle);
-            const vehicleType = getVehicleType(vehicle);
-            const routeId = vehicle.trip?.routeId || vehicle.label || vehicle.vehicleId;
-            const icon = vehicleIcons[vehicleType](routeId);
+            const label = vehicle.trip?.routeId || vehicle.label || vehicle.vehicleId;
+            const iconKey = `${vehicle.type} ${label}`;
 
-            if (vehicleMarkers.has(vehicle.id)) {
-                // Update existing marker
-                const marker = vehicleMarkers.get(vehicle.id);
+            let marker = vehicleMarkers.get(vehicle.id);
+            if (marker) {
                 marker.setLatLng(position);
                 marker.getPopup().setContent(popupContent);
-                marker.setIcon(icon);
             } else {
-                // Create new marker
-                const marker = L.marker(position, { icon })
+                marker = L.marker(position, { icon: vehicleIcons[vehicle.type](label) })
                     .bindPopup(popupContent)
                     .addTo(map);
+                marker.iconKey = iconKey;
                 vehicleMarkers.set(vehicle.id, marker);
+            }
+            // Rebuilding an icon replaces its DOM element, so only do it when it looks different.
+            if (marker.iconKey !== iconKey) {
+                marker.setIcon(vehicleIcons[vehicle.type](label));
+                marker.iconKey = iconKey;
             }
         });
     } catch (error) {
@@ -216,6 +200,6 @@ async function updateVehiclePositions() {
     }
 }
 
-// Update positions every 5 seconds (server-side caching reduces API load)
+// Poll every 5 seconds; the server fetches the feed at most every 10
 updateVehiclePositions();
-setInterval(updateVehiclePositions, 5000); 
+setInterval(updateVehiclePositions, 5000);

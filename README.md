@@ -4,7 +4,7 @@ A real-time map application that displays the current positions of public transp
 
 ## Features
 
-- Real-time vehicle tracking with 10-second updates
+- Real-time vehicle tracking: the server fetches ZET's feed at most every 10 seconds, the browser polls every 5
 - Different icons for trams (🚃) and buses (🚌)
 - Route numbers displayed next to vehicles
 - Detailed vehicle information in popups:
@@ -41,7 +41,8 @@ A real-time map application that displays the current positions of public transp
 ## Development
 
 - The server automatically restarts when files change (using nodemon)
-- Vehicle positions are updated every 10 seconds
+- `/api/vehicles` shares one feed request between all visitors (`CACHE_TTL_MS`, default 10000), gives up on ZET after `FEED_TIMEOUT_MS` (default 8000) and then serves the last positions. Vehicles that haven't reported for 5 minutes are left out
+- Tram or bus comes from the static GTFS (`gtfs/route_types.json`, written by `analytics:static` and the nightly job). Until that file exists, line numbers below 100 count as trams
 - The map is centered on Zagreb with a zoom level suitable for viewing the entire city
 
 ## Tests
@@ -96,7 +97,7 @@ export NODE_EXTRA_CA_CERTS=~/.macos-roots.pem
 - `zet-ingest` (background worker): `npm run ingest`, archiving to an S3-compatible bucket.
 - `zet-nightly` (cron job, 05:30 UTC): `python -m analytics.nightly`, loads new static GTFS versions and processes every missing service day of the last 28, up to 4 per run, from the bucket back into it. Needs the `standard` plan (2 GB); a full weekday peaks at about 1 GB.
 
-All three use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`derived/`), so it can have a read-only token.
+All three use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`derived/` and `gtfs/route_types.json`), so it can have a read-only token.
 
 One-time setup:
 
