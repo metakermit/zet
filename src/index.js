@@ -1,4 +1,3 @@
-import fetch from 'node-fetch';
 import protobuf from 'protobufjs';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
@@ -8,6 +7,8 @@ const __dirname = dirname(__filename);
 
 // GTFS real-time feed URL for Zagreb
 const GTFS_REALTIME_URL = process.env.GTFS_REALTIME_URL || 'https://www.zet.hr/gtfs-rt-protobuf';
+// Covers the whole request, including reading the body.
+const FEED_TIMEOUT_MS = parseInt(process.env.FEED_TIMEOUT_MS || '8000', 10);
 
 class ZagrebGTFSClient {
     constructor() {
@@ -34,7 +35,7 @@ class ZagrebGTFSClient {
             }
 
             // Fetch the real-time data
-            const response = await fetch(GTFS_REALTIME_URL);
+            const response = await fetch(GTFS_REALTIME_URL, { signal: AbortSignal.timeout(FEED_TIMEOUT_MS) });
             if (!response.ok) {
                 throw new Error(`HTTP error! status: ${response.status}`);
             }
@@ -90,20 +91,4 @@ class ZagrebGTFSClient {
     }
 }
 
-// Example usage
-async function main() {
-    const client = new ZagrebGTFSClient();
-    try {
-        const positions = await client.getVehiclePositions();
-        console.log('Current vehicle positions:', JSON.stringify(positions, null, 2));
-    } catch (error) {
-        console.error('Error:', error);
-    }
-}
-
-// Run the example if this file is executed directly
-if (process.argv[1] === import.meta.url) {
-    main();
-}
-
-export default ZagrebGTFSClient; 
+export default ZagrebGTFSClient;
