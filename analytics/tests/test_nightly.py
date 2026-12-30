@@ -29,6 +29,19 @@ class TestMissingDays:
         assert nightly.missing_days(store, date(2026, 12, 29), 2) == ["2026-12-28", "2026-12-29"]
 
 
+def test_untagged_days(store):
+    def day(date, **summary):
+        store.put(f"derived/{date}/summary.json", json.dumps(summary).encode())
+
+    store.put("gtfs/400/osm_tags.json", b"{}")
+    day("2026-12-10", static_feed_version="400", osm=None)  # too old
+    day("2026-12-25", static_feed_version="400")  # processed before tagging existed
+    day("2026-12-26", static_feed_version="400", osm=None)
+    day("2026-12-27", static_feed_version="400", osm={"feed_version": "400"})
+    day("2026-12-28", static_feed_version="401", osm=None)  # its feed has no tags yet, so it would stay untagged
+    assert nightly.untagged_days(store, date(2026, 12, 29), 10) == ["2026-12-26", "2026-12-25"]
+
+
 class TestCatchUp:
     def run(self, missing, limit, codes=()):
         tried = []
@@ -80,6 +93,11 @@ class TestMain:
 
     def test_success(self, run_main):
         assert len(run_main([0, 0])) == 2
+
+    def test_room_left_goes_to_untagged_days(self, run_main, monkeypatch):
+        monkeypatch.setattr(nightly, "untagged_days", lambda *a: ["2026-12-20", "2026-12-19", "2026-12-18"])
+        days = run_main([0, 0, 0, 0])  # the limit is 4 and two days were missing
+        assert days[2:] == ["2026-12-20", "2026-12-19"]
 
     def test_old_day_without_data_is_not_a_failure(self, run_main):
         run_main([EXIT_NO_DATA, 0])
