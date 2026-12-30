@@ -162,6 +162,15 @@ Signals are counted once per junction (nodes within 50 m along the route), inclu
 
 Lane and signal data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
 
+### Matching routes to streets
+
+`python -m analytics.streets` matches every ZET route shape to one saved copy of OpenStreetMap's streets and tram tracks, so lines that share a street can later be combined. The nightly job does it once per feed version. For now it only measures how well the match works; processing and the dashboard don't use it. It writes to `streets/<map_date>/`:
+
+- `match-<feed>.json`: the share of route length that fits (matched within 15 m and connected to the stretch before it), per mode, plus the worst lines.
+- `misses-<feed>.geojson`: the stretches that don't fit, with their lines, to look at on a map.
+- `match-<feed>.parquet`: the way matched every 20 m along each shape.
+- `osm.json.gz`: the saved map. Later OpenStreetMap edits don't affect it; `--new-map` saves and uses a fresh copy.
+
 ## Data Source
 
 The application uses the GTFS real-time feed from ZET:

@@ -139,7 +139,7 @@ class Ways:
     """OSM ways near the network, searchable by position and direction."""
 
     def __init__(self, elements, near):
-        self.tags, self.nodes, lines = [], [], []
+        self.ids, self.tags, self.nodes, lines = [], [], [], []
         for e in elements:
             if e["type"] != "way" or len(e.get("geometry", [])) < 2:
                 continue
@@ -147,6 +147,7 @@ class Ways:
             line = shapely.LineString(np.column_stack([x, y]))
             if not len(near.query(line, predicate="dwithin", distance=ROAD_SEARCH_M + MATCH_M)):
                 continue
+            self.ids.append(e.get("id", 0))
             self.tags.append(e["tags"])
             self.nodes.append(e.get("nodes", []))
             lines.append(line)
