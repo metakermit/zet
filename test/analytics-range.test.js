@@ -80,3 +80,28 @@ test('loadRange with holidays only, and with nothing', async () => {
     assert.equal(none.summary, null);
     assert.deepEqual(none.segments.features, []);
 });
+
+test('loadRange with street pieces, for all lines and for one', async () => {
+    const streets = (over = {}) => summary({ streets: { method_version: 's1/map', traversals: 40, traversals_good: 30, free_flow: { pieces: 2 }, ...over } });
+    const files = {
+        '2026-12-21': [streets(), geo(['p1', { 8: [2, 20] }], ['p2', { 8: [1, 10] }]), { 6: { p1: { 8: [1, 5] } } }],
+        '2026-12-22': [summary(), null, null], // processed before street pieces
+        '2026-12-23': [streets({ method_version: 's1/oldmap' }), geo(), {}],
+        '2026-12-24': [streets(), geo(['p1', { 8: [3, 30] }]), { 6: { p1: { 9: [1, 7] } }, 11: {} }],
+    };
+    const available = Object.keys(files).reverse();
+    const getJson = async (k) => {
+        const [, day, file] = k.split('/');
+        return structuredClone(files[day][['summary.json', 'streets.geojson', 'street_lines.json'].indexOf(file)]);
+    };
+    const ask = { from: '2026-12-21', to: '2026-12-24', available, getJson, view: 'streets' };
+    const all = await loadRange(ask);
+    assert.deepEqual(all.range.included.map((d) => d.day), ['2026-12-21', '2026-12-24']);
+    assert.deepEqual(all.range.without_streets, ['2026-12-22']);
+    assert.deepEqual(all.range.other_method, [{ day: '2026-12-23', method_version: 's1/oldmap' }]);
+    assert.deepEqual([all.summary.traversals, all.summary.free_flow.segments, all.summary.km_driven], [80, 2, 10]);
+    assert.deepEqual(all.segments.features.map((f) => f.properties), [{ id: 'p1', h: { 8: [5, 50] } }, { id: 'p2', h: { 8: [1, 10] } }]);
+    const one = await loadRange({ ...ask, line: '6' });
+    assert.deepEqual(one.segments.features.map((f) => f.properties), [{ id: 'p1', h: { 8: [1, 5], 9: [1, 7] } }]);
+    assert.deepEqual((await loadRange({ ...ask, line: '99' })).segments.features, []);
+});

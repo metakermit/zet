@@ -116,6 +116,15 @@
         </div>
         <p class="period" id="period" role="status"></p>
         <div class="filters">
+            <label>Show
+                <select id="view">
+                    <option value="segments">Stop to stop</option>
+                    <option value="streets">Streets, lines combined</option>
+                </select>
+            </label>
+            <label id="line-label" hidden>Line
+                <select id="line"><option value="">All lines</option></select>
+            </label>
             <label>From hour <select id="from"></select></label>
             <label>To hour <select id="to"></select></label>
             <label>Mode
@@ -147,7 +156,7 @@
         <div class="results">
         <div class="tiles">
             <div class="tile"><div class="v" id="t-lost">–</div><div class="l">vehicle-hours lost<span class="per-day"></span></div></div>
-            <div class="tile"><div class="v" id="t-trav">–</div><div class="l">segment traversals<span class="per-day"></span></div></div>
+            <div class="tile"><div class="v" id="t-trav">–</div><div class="l"><span id="l-trav">segment traversals</span><span class="per-day"></span></div></div>
             <div class="tile"><div class="v" id="t-km">–</div><div class="l">km driven<span class="per-day"></span>, all hours</div></div>
         </div>
         <h2>Where the time goes</h2>
@@ -158,10 +167,10 @@
         <div class="table-wrap"><table id="lanes-table"></table></div>
         <div class="note" id="lanes-note"></div>
 
-        <h2>Vehicles in service<span class="mean-day"></span></h2>
+        <h2>Vehicles in service<span class="all-lines"></span><span class="mean-day"></span></h2>
         <div class="chart" id="vpm"></div>
 
-        <h2>Worst 20 segments by time lost<span class="per-day"></span></h2>
+        <h2>Worst 20 <span id="l-worst">segments</span> by time lost<span class="per-day"></span></h2>
         <ol class="top" id="top"></ol>
 
         <h2>Routes<span class="mean-day"></span></h2>

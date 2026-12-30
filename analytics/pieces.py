@@ -32,7 +32,7 @@ from . import store as stores
 from .geo import DenseShape, dense_shape, to_wgs84
 
 PIECE_M = 200.0
-VERSION = "streets-1"     # raise when pieces or their timing change in a way that can't be mixed
+VERSION = "streets-2"     # raise when pieces or their timing change: the nightly job then redoes the days before it
 STRETCH = (0.5, 2.0)      # drop places where the network and the shape disagree more than this on the distance
 MIN_PART_M = 10.0         # ignore parts of a piece shorter than this
 
@@ -323,7 +323,19 @@ class Pieces:
         return dense_shape(f"redrawn {self.date} {shape_id}", self.redrawn[shape_id]) if shape_id in self.redrawn else None
 
 
+def current_map(store, version):
+    """Date of the newest saved map if a feed's pieces have been cut from it, else None."""
+    maps = osm.saved_maps(store)
+    return maps[-1] if maps and store.exists(f"streets/{maps[-1]}/pieces-{version}.json") else None
+
+
+def current_method(store, version):
+    """The method_version that a day of this feed would get now; None without pieces."""
+    date = current_map(store, version)
+    return date and f"{VERSION}/{date}"
+
+
 def load(store, version):
     """The pieces for a feed on the newest saved map; None if they haven't been made yet."""
-    maps = osm.saved_maps(store)
-    return Pieces(store, maps[-1], version) if maps and store.exists(f"streets/{maps[-1]}/pieces-{version}.json") else None
+    date = current_map(store, version)
+    return date and Pieces(store, date, version)

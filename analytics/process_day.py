@@ -480,15 +480,17 @@ def write_streets(store, out, service_date, static, streets, min_samples):
         p = table.loc[piece_id]
         free = ff["free_flow_s"].get(piece_id)
         features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": json.loads(p["coords_wgs84"])}, "properties": {
-            "id": piece_id, "street": p["street"], "near": p["near_stop"], "length_m": round(float(p["length_m"])),
+            "id": piece_id, "near": p["near_stop"],
+            "street": p["street"] if isinstance(p["street"], str) else None,  # pandas reads a missing name as NaN
+            "length_m": round(float(p["length_m"])),
             "routes": lines_on[piece_id], "tram": p["mode"] == "tram",
             "free_flow_s": None if free is None else round(float(free) * float(p["length_m"]), 1),
             "separation": p["separation"], "reserved_share": float(p["reserved_share"]), "signals": int(p["signals"]), "h": h}})
     store.put(f"{out}/streets.geojson", json.dumps({"type": "FeatureCollection", "features": features}, ensure_ascii=False,
-                                                   separators=(",", ":")).encode())
+                                                   allow_nan=False, separators=(",", ":")).encode())
     # The same sums per line, for looking at a single line.
     store.put(f"{out}/street_lines.json", json.dumps(
-        {line: rows(g.droplevel("line")) for line, g in by_line.groupby(level="line")}, separators=(",", ":")).encode())
+        {line: rows(g.droplevel("line")) for line, g in by_line.groupby(level="line")}, allow_nan=False, separators=(",", ":")).encode())
     return {"method_version": method, "map_date": static.pieces.date, "pieces_observed": len(features), **streets.stats,
             "traversals": len(df), "traversals_good": len(good),
             "free_flow": {"pieces": len(ff), "min_samples": min_samples, "window_days_found": ff_days},
@@ -580,7 +582,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
                 "h": by_hour,
             },
         })
-    store.put(f"{out}/segments.geojson", json.dumps({"type": "FeatureCollection", "features": features}).encode())
+    store.put(f"{out}/segments.geojson", json.dumps({"type": "FeatureCollection", "features": features}, allow_nan=False).encode())
 
     sched_total = trav["scheduled_s"].sum()
     summary = {
