@@ -369,7 +369,7 @@ def load_tags(store, version, overrides=OVERRIDES):
 # One copy of the map is saved in the store and used for everything, so lane tags and street
 # matching agree, later edits don't shift anything, and one download has to succeed only once.
 # The main source is Geofabrik's daily extract, which is made for downloading; a public Overpass
-# server is the fallback. overpass-api.de is not used: it blocks cloud hosts such as Render's.
+# server is the fallback. overpass-api.de is not used: it can't be reached from Render (its operator has blocked cloud hosts).
 
 EXTRACT_URL = "https://download.geofabrik.de/europe/croatia/croatia-latest.osm.pbf"  # ~200 MB
 OVERPASS_URL = "https://overpass.private.coffee/api/interpreter"  # open to any project
