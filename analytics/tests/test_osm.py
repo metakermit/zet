@@ -43,16 +43,30 @@ def test_separately_drawn_track():
     road = {"highway": "primary", "lanes": "2"}
     assert osm.track_class(track, [], True) == "separated"
     assert osm.track_class(track, [(road, 9.0, True)], True) == "separated"
-    assert osm.track_class(track, [(road, 3.0, True)], True) == "unknown"  # inside the road or in its median?
+    assert osm.track_class(track, [(road, 3.0, True)], True) == "mixed"  # inside the road
+    assert osm.track_class(track, [(road, 4.0, True)], True) == "unknown"  # right at its edge
     assert osm.track_class(track, [({"highway": "primary"}, 5.0, True)], True) == "unknown"  # width not mapped
-    assert osm.track_class(track, [({**road, "embedded_rails": "tram"}, 3.0, True)], True) == "mixed"
+    assert osm.track_class(track, [({"highway": "primary"}, 1.7, True)], True) == "mixed"  # inside even if narrow
+    assert osm.track_class(track, [({**road, "embedded_rails": "tram"}, 4.0, True)], True) == "mixed"
+
+
+def test_real_streets():
+    """Tags and typical track offsets from the map of 29 December 2026; the tracks are separate ways."""
+    track = {"railway": "tram"}
+    ilica = {  # the stretch without a marked tram lane
+        "highway": "secondary", "oneway": "yes", "lanes": "4"}
+    savska = {"highway": "secondary", "lanes": "4", "lanes:psv": "2"}
+    vukovarska = {"highway": "secondary", "oneway": "yes", "lanes": "3"}
+    assert osm.track_class(track, [(ilica, 3.8, True)], True) == "mixed"
+    assert osm.track_class(track, [(savska, 4.3, True)], True) == "reserved"
+    assert osm.track_class(track, [(vukovarska, 9.0, True)], True) == "separated"
 
 
 def test_segment_status():
     shares = lambda s=0, r=0, m=0, u=0: {"separated": s, "reserved": r, "mixed": m, "unknown": u}
     assert osm.segment_status(shares(s=0.8, u=0.2)) == "separated"
     assert osm.segment_status(shares(s=0.5, m=0.5)) == "partial"
-    assert osm.segment_status(shares(r=1)) == "partial"
+    assert osm.segment_status(shares(r=1)) == "reserved"
     assert osm.segment_status(shares(s=0.6, u=0.4)) == "unknown"
     assert osm.segment_status(shares(u=1)) == "unknown"
 
@@ -193,7 +207,7 @@ def test_day_with_and_without_tags(store):
     # Tagging adds information and leaves the time split alone.
     assert after["vehicle_hours"] == before["vehicle_hours"]
     f = features(store)
-    assert [f[s]["separation"] for s in ("T0>T1", "T1>T2", "T2>T3")] == ["separated", "mixed", "partial"]
+    assert [f[s]["separation"] for s in ("T0>T1", "T1>T2", "T2>T3")] == ["separated", "mixed", "reserved"]
     assert [f[s]["signals"] for s in ("T0>T1", "T1>T2", "T2>T3")] == [0, 2, 0]
     assert {f[s]["separation"] for s in f if s[0] == "B"} == {"mixed"}
     assert all(f[s]["signals"] == 0 for s in f if s[0] == "B")

@@ -46,17 +46,20 @@ from .geo import dense_shape, to_metric
 
 USER_AGENT = "gtfs-segment-tagger/1.0"
 OVERRIDES = Path(__file__).with_name("separation_overrides.csv")
-STATUSES = ("separated", "partial", "mixed", "unknown")
+# Bump when the rules below change: the nightly job then tags every feed again from the saved map.
+TAG_RULES = 2
+STATUSES = ("separated", "reserved", "partial", "mixed", "unknown")
 
 SAMPLE_STEP_M = 20.0
 MATCH_M = 15.0            # farthest a way may be from the segment to be the one the vehicle uses
 PARALLEL_DEG = 30.0       # and the largest angle between them
 TIE_M = 3.0               # ways this close to equally near must agree, else the sample is unknown
+TRACK_TIE_M = 1.5         # the same for tram tracks, less than the distance between a street's two tracks
 ROAD_SEARCH_M = 20.0      # look this far from a tram track for a road that could contain it
 LANE_M = 3.25             # lane width when working out a road's extent from its lanes tag
 CLEAR_M = 1.0             # a track this far outside the road's edge is off the road
 UNKNOWN_MAX = 0.3         # more unknown length than this makes the segment unknown
-DOMINANT = 0.8            # share of the known length needed to call it separated or mixed
+DOMINANT = 0.8            # share of the known length needed to give the segment one status
 SIGNAL_OFFSET_M = 15.0    # farthest a signal may be from the shape
 SIGNAL_CLUSTER_M = 50.0   # signals within this distance along the shape are one junction
 
@@ -117,23 +120,26 @@ def track_class(track, roads, forward):
     """Class of a tram track, given (tags, offset from the track, forward) of the car roads alongside it."""
     if "highway" in track:  # Zagreb's street tracks are often one way tagged as both road and tram
         return road_class(track, "tram", forward)
+    # Zagreb's tracks are drawn as their own ways and the road isn't marked, so whether they are
+    # in the street follows from how far they are from its centre line and how wide it is.
     undecided = False
     for tags, offset, road_forward in sorted(roads, key=lambda r: r[1]):
         if track.get("embedded") == "yes" or offset < 1.0 or tags.get("embedded_rails") in ("tram", "yes"):
             return road_class(tags, "tram", road_forward)
-        lanes = tags.get("lanes", "")
-        # Without a lane count, assume a wide road rather than claim the track is clear of it.
-        half_width = (int(lanes) if lanes.isdigit() else 4) * LANE_M / 2
-        undecided |= offset <= half_width + CLEAR_M
+        lanes = int(tags["lanes"]) if tags.get("lanes", "").isdigit() else None
+        # Without a lane count, assume a narrow road to place the track in it and a wide one to rule that out.
+        if offset < (lanes or (1 if oneway(tags) else 2)) * LANE_M / 2:
+            return road_class(tags, "tram", road_forward)
+        undecided |= offset <= (lanes or 4) * LANE_M / 2 + CLEAR_M
     return "unknown" if undecided else "separated"
 
 
 def segment_status(shares):
-    """Status from the length shares: 'partial' covers painted lanes and segments that change along the way."""
+    """Status from the length shares: 'partial' covers segments that change along the way."""
     known = 1.0 - shares["unknown"]
     if shares["unknown"] > UNKNOWN_MAX:
         return "unknown"
-    for status in ("separated", "mixed"):
+    for status in ("separated", "reserved", "mixed"):
         if shares[status] >= DOMINANT * known:
             return status
     return "partial"
@@ -207,7 +213,7 @@ def classify_sample(ways, x, y, ux, uy, vehicle):
     best = min(found)[0]
     classes = set()
     for offset, i, forward in found:
-        if offset > best + TIE_M:
+        if offset > best + (TRACK_TIE_M if vehicle == "tram" else TIE_M):
             continue
         tags = ways.tags[i]
         if vehicle == "bus":
@@ -338,6 +344,7 @@ def tag_feed(store, version, osm):
     store.put(f"{out}/shape_signals.parquet", stores.parquet_bytes(shape_signals))
     meta = {
         "feed_version": version,
+        "rules": TAG_RULES,
         "osm_timestamp": osm.get("osm3s", {}).get("timestamp_osm_base"),
         "tagged_at": datetime.now(timezone.utc).isoformat(),
         "segments": tags["separation"].value_counts().to_dict(),
@@ -345,6 +352,12 @@ def tag_feed(store, version, osm):
     }
     store.put(f"{out}/osm_tags.json", json.dumps(meta, indent=2, ensure_ascii=False).encode())
     print(f"osm tags for feed {version}: {meta['segments']}", flush=True)
+
+
+def tags_current(store, version):
+    """Whether a feed has tags made with the current rules."""
+    key = f"gtfs/{version}/osm_tags.json"
+    return store.exists(key) and json.loads(store.get(key)).get("rules") == TAG_RULES
 
 
 def load_tags(store, version, overrides=OVERRIDES):
@@ -524,13 +537,13 @@ def main():
     ap.add_argument("--version", help="static feed version (default: all loaded)")
     ap.add_argument("--osm-json", help="use this Overpass response instead of the saved map")
     ap.add_argument("--new-map", action="store_true", help="save a fresh copy of the map and tag again from it")
-    ap.add_argument("--force", action="store_true", help="tag again feeds that already have tags")
+    ap.add_argument("--force", action="store_true", help="tag again feeds whose tags are up to date")
     args = ap.parse_args()
     store = stores.from_env()
     print(f"store: {store.description}")
     loaded = [m["feed_version"] for m in versions(store)]
     wanted = [v for v in ([args.version] if args.version else loaded)
-              if args.force or args.new_map or not store.exists(f"gtfs/{v}/osm_tags.json")]
+              if args.force or args.new_map or not tags_current(store, v)]
     if not wanted:
         return
     osm = json.loads(Path(args.osm_json).read_text()) if args.osm_json else current_map(store, loaded, args.new_map)[1]

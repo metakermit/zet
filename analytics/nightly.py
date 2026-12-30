@@ -6,7 +6,7 @@
 A day is missing when it has no derived/<date>/summary.json. Yesterday always
 gets a turn; the rest of the limit goes to older missing days, oldest first,
 because each day's free-flow baseline uses the days before it. Room left after
-that goes to days processed before their feed had lane and signal tags. Exits with
+that goes to days processed before their feed had its current lane and signal tags. Exits with
 status 1 if a day failed or yesterday has no data, so Render sends its
 cron-failure notification.
 
@@ -42,8 +42,8 @@ def missing_days(store, yesterday, look_back):
 
 
 def untagged_days(store, yesterday, look_back):
-    """Days processed without OpenStreetMap tags whose feed has them by now, newest first."""
-    tagged = {m[1] for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
+    """Days processed without OpenStreetMap tags, or with ones made by older rules, that their feed has by now; newest first."""
+    rules = {m[1]: json.loads(store.get(k)).get("rules") for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
     oldest, newest = f"{yesterday - timedelta(days=look_back - 1):%Y-%m-%d}", f"{yesterday:%Y-%m-%d}"
     days = []
     for key in store.list("derived/"):
@@ -51,7 +51,8 @@ def untagged_days(store, yesterday, look_back):
         if not m or not oldest <= m[1] <= newest:
             continue
         summary = json.loads(store.get(key))
-        if not summary.get("osm") and summary.get("static_feed_version") in tagged:
+        feed, used = summary.get("static_feed_version"), summary.get("osm")
+        if feed in rules and (not used or used.get("rules") != rules[feed]):
             days.append(m[1])
     return sorted(days, reverse=True)
 
@@ -129,7 +130,7 @@ def main():
 
     if not args.date and len(processed) < args.limit:
         untagged = untagged_days(store, yesterday_date, args.look_back)
-        print(f"days without lane tags: {', '.join(untagged) or 'none'}", flush=True)
+        print(f"days without current lane tags: {', '.join(untagged) or 'none'}", flush=True)
         for day in untagged[:args.limit - len(processed)]:
             (processed if process(day) == 0 else failed).append(day)
 

@@ -33,13 +33,14 @@ def test_untagged_days(store):
     def day(date, **summary):
         store.put(f"derived/{date}/summary.json", json.dumps(summary).encode())
 
-    store.put("gtfs/400/osm_tags.json", b"{}")
+    store.put("gtfs/400/osm_tags.json", b'{"rules": 2}')
     day("2026-12-10", static_feed_version="400", osm=None)  # too old
     day("2026-12-25", static_feed_version="400")  # processed before tagging existed
     day("2026-12-26", static_feed_version="400", osm=None)
-    day("2026-12-27", static_feed_version="400", osm={"feed_version": "400"})
+    day("2026-12-27", static_feed_version="400", osm={"feed_version": "400", "rules": 2})
+    day("2026-12-24", static_feed_version="400", osm={"feed_version": "400"})  # tagged by the first rules
     day("2026-12-28", static_feed_version="401", osm=None)  # its feed has no tags yet, so it would stay untagged
-    assert nightly.untagged_days(store, date(2026, 12, 29), 10) == ["2026-12-26", "2026-12-25"]
+    assert nightly.untagged_days(store, date(2026, 12, 29), 10) == ["2026-12-26", "2026-12-25", "2026-12-24"]
 
 
 class TestCatchUp:

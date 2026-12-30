@@ -153,8 +153,11 @@ What it does, per service day (see PLAN.md for the reasoning):
 
 - **separated**: at least 80% of the segment (where known) is on track or road closed to cars.
 - **mixed**: at least 80% is shared with cars. A road with no bus or tram lane mapped counts as shared.
-- **partial**: a painted tram or bus lane, or a segment that changes along the way.
+- **reserved** ("Painted lane"): at least 80% has a tram or bus lane marked on a road shared with cars, as on Savska.
+- **partial**: a segment that changes along the way.
 - **unknown**: the map doesn't settle it for more than 30% of the segment, for example a track drawn beside a road whose width isn't mapped.
+
+Tram tracks are drawn separately from the road in OpenStreetMap, so whether they run in the street follows from their distance to its centre line and its lane count. When these rules change (`TAG_RULES` in `osm.py`), the next nightly run tags every feed again from the saved map, and the days are redone like untagged ones.
 
 To correct a segment by hand, add `segment_id,status,note` to `analytics/separation_overrides.csv` (the ID is `<from stop_id>><to stop_id>`) and reprocess.
 
