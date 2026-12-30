@@ -39,3 +39,4 @@ data/
 # Python venv for analytics jobs
 .venv/
 __pycache__/
+.pytest_cache/
