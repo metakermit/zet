@@ -1,5 +1,6 @@
 // Analytics dashboard: segments coloured by time lost, over one or more days (/api/analytics/range).
 // Sums cover all included days; dividing by dayCount gives the per-day figures shown.
+// A segment runs from stop to stop, or in the streets view is a ~200 m piece of street that lines share.
 // Per-segment hourly sums: h[hour] = [n, duration, dwell, stopped, running, lost, delayGrowth, dwellAtSignal] (seconds).
 const N = 0, DUR = 1, DWELL = 2, STOPPED = 3, RUNNING = 4, LOST = 5, GROWTH = 6, DWELL_SIGNAL = 7;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -14,6 +15,7 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
 }).addTo(map);
 const segLayer = L.layerGroup().addTo(map);
+const canvas = L.canvas({ tolerance: 5 }); // thousands of street pieces are too many for SVG
 const legend = L.control({ position: 'bottomright' });
 legend.onAdd = () => L.DomUtil.create('div', 'legend');
 legend.addTo(map);
@@ -38,6 +40,11 @@ function inHours(h) {
     const from = +$('from').value, to = +$('to').value;
     return from < to ? h >= from && h < to : h >= from || h < to;
 }
+
+const streetsView = () => $('view').value === 'streets';
+const chosenLine = () => (streetsView() ? $('line').value : '');
+
+const nameOf = ({ from, to, street, near }) => (from ? `${from} → ${to}` : street ? `${street}, near ${near}` : `Near ${near}`);
 
 // Sum the selected hours of one segment.
 function sumHours(f) {
@@ -106,8 +113,8 @@ function popupHtml(f, s) {
     const total = s[DWELL] + s[STOPPED] + s[RUNNING] || 1;
     const pct = (v) => `${Math.round((100 * v) / total)}%`;
     return `<div class="popup">
-        <h3>${esc(p.from)} → ${esc(p.to)}</h3>
-        <div style="font-size:12px;color:var(--ink-2)">Lines ${esc(p.routes.join(', '))} · ${p.length_m} m${p.suspect_stops ? ' · ⚠ stop position suspect' : ''}</div>
+        <h3>${esc(nameOf(p))}</h3>
+        <div style="font-size:12px;color:var(--ink-2)">${chosenLine() ? `Line ${esc(chosenLine())} only; used by` : 'Lines'} ${esc(p.routes.join(', '))} · ${p.length_m} m${p.suspect_stops ? ' · ⚠ stop position suspect' : ''}</div>
         <div class="split" style="height:8px">${splitSpans(s)}</div>
         <div class="split-legend">
             <span><i class="swatch" style="background:var(--running)"></i>running ${pct(s[RUNNING])}</span>
@@ -124,10 +131,29 @@ function popupHtml(f, s) {
             <span>Free-flow running</span><span>${p.free_flow_s == null ? 'not enough data' : fmtS(p.free_flow_s)}</span>
             <span>Lost per vehicle</span><span>${fmtS(s[LOST] / s[N])}</span>
             <span>Total lost${perDay()}</span><span>${fmtMin(s[LOST] / dayCount)}</span>
-            <span>Mean delay growth</span><span>${fmtS(s[GROWTH] / s[N])}</span>
+            ${p.from ? `<span>Mean delay growth</span><span>${fmtS(s[GROWTH] / s[N])}</span>` : ''}
         </div>
     </div>`;
 }
+
+// Both directions of a street have the same course, so draw each to the right of it, a fixed distance on screen.
+function shiftRight(latlngs, px) {
+    const pts = latlngs.map((l) => map.project(l)).filter((p, i, all) => !i || p.distanceTo(all[i - 1]) > 0.01);
+    if (pts.length < 2) return latlngs;
+    const normals = pts.slice(1).map((p, i) => {
+        const d = p.subtract(pts[i]), len = Math.hypot(d.x, d.y);
+        return L.point(-d.y / len, d.x / len); // y points down on screen
+    });
+    return pts.map((p, i) => {
+        const a = normals[Math.max(0, i - 1)], c = normals[Math.min(normals.length - 1, i)];
+        const sum = a.add(c), len2 = sum.x ** 2 + sum.y ** 2;
+        // At a corner go further out, but not far away at a hairpin.
+        return map.unproject(p.add(sum.multiplyBy(px * Math.min(2 / Math.max(len2, 0.01), 1.5))));
+    });
+}
+
+const placeLine = (line) => { if (line.course) line.setLatLngs(shiftRight(line.course, line.baseWeight / 2 + 0.5)); };
+map.on('zoomend', () => { for (const line of lines.values()) placeLine(line); });
 
 function renderMap(rows, b) {
     segLayer.clearLayers();
@@ -138,15 +164,20 @@ function renderMap(rows, b) {
     const rank = (r) => (r.value == null ? -Infinity : m.lowIsBad ? -r.value : r.value);
     for (const r of [...rows].sort((a, b2) => rank(a) - rank(b2))) {
         const latlngs = r.f.geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+        const weight = 2 + 4 * Math.sqrt(r.s[N] / maxN);
         const line = L.polyline(latlngs, {
+            ...(streetsView() && { renderer: canvas }),
             color: r.value == null ? css('--axis') : colourFor(r.value, b),
-            weight: 2 + 4 * Math.sqrt(r.s[N] / maxN),
+            weight,
             opacity: 0.9,
             lineCap: 'round',
         });
+        line.baseWeight = weight;
+        if (streetsView()) line.course = latlngs;
+        placeLine(line);
         line.bindPopup(() => popupHtml(r.f, r.s), { maxWidth: 300 });
-        line.on('mouseover', () => line.setStyle({ weight: line.options.weight + 3 }));
-        line.on('mouseout', () => line.setStyle({ weight: line.options.weight - 3 }));
+        line.on('mouseover', () => line.setStyle({ weight: weight + 3 }));
+        line.on('mouseout', () => line.setStyle({ weight }));
         line.addTo(segLayer);
         lines.set(r.f.properties.id, line);
     }
@@ -167,7 +198,7 @@ function renderTop(rows) {
     $('top').innerHTML = top.length
         ? top.map((r, i) => `<li data-id="${esc(r.f.properties.id)}">
             <span class="rank">${i + 1}</span>
-            <span class="name">${esc(r.f.properties.from)} → ${esc(r.f.properties.to)} <span class="routes">${esc(r.f.properties.routes.join(', '))}</span></span>
+            <span class="name">${esc(nameOf(r.f.properties))} <span class="routes">${esc(r.f.properties.routes.join(', '))}</span></span>
             <span class="val">${fmtMin(r.s[LOST] / dayCount)}</span>
             <span></span><span class="bar" style="width:${(100 * r.s[LOST]) / max}%"></span>
         </li>`).join('')
@@ -186,7 +217,8 @@ function renderTotals(rows) {
     for (const r of rows) for (let i = 0; i < t.length; i++) t[i] += r.s[i];
     $('t-lost').textContent = (t[LOST] / dayCount / 3600).toFixed(1);
     $('t-trav').textContent = Math.round(t[N] / dayCount).toLocaleString('en');
-    $('t-km').textContent = Math.round(summary.km_driven / dayCount).toLocaleString('en');
+    const km = chosenLine() ? summary.routes.find((r) => r.name === chosenLine())?.km ?? 0 : summary.km_driven;
+    $('t-km').textContent = Math.round(km / dayCount).toLocaleString('en');
     const total = t[DWELL] + t[STOPPED] + t[RUNNING] || 1;
     $('split').innerHTML = splitSpans(t);
     const labels = { running: 'running', stopped: 'stopped away from stops', dwell: 'dwell at stops' };
@@ -215,7 +247,7 @@ function renderLanes() {
                 <td>${fmtS(perKm(lost))}</td><td>${perKm(signals).toFixed(1)}</td></tr>`);
         }
     }
-    $('lanes-table').innerHTML = `<thead><tr><th>Lanes</th><th>Segments</th><th>km driven${perDay()}</th><th>Lost / km</th><th>Signals / km</th></tr></thead><tbody>${body.join('')}</tbody>`;
+    $('lanes-table').innerHTML = `<thead><tr><th>Lanes</th><th>${streetsView() ? 'Pieces' : 'Segments'}</th><th>km driven${perDay()}</th><th>Lost / km</th><th>Signals / km</th></tr></thead><tbody>${body.join('')}</tbody>`;
     const dwell = rows.reduce((a, r) => a + r.s[DWELL], 0);
     const atSignal = rows.reduce((a, r) => a + dwellAtSignal(r.f), 0);
     $('lanes-note').innerHTML = `Lane and signal data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, matched automatically.
@@ -285,7 +317,7 @@ function renderRoutes() {
         ['median_delay_s', 'Delay p50'], ['p90_delay_s', 'p90'], ['headway_cv', 'Headway CV'],
     ];
     const rows = summary.routes
-        .filter((r) => mode === 'all' || r.type === mode)
+        .filter((r) => (mode === 'all' || r.type === mode) && (!chosenLine() || r.name === chosenLine()))
         .map((r) => ({ ...r, trips: Math.round(r.trips / dayCount), km: tenth(r.km / dayCount), lost_h: tenth(r.lost_h / dayCount), dwell_h: tenth(r.dwell_h / dayCount) }))
         .sort((a, b) => {
             const av = a[routeSort.key], bv = b[routeSort.key];
@@ -311,8 +343,8 @@ function renderQuality() {
         Without trip: ${pct(c.pings_no_trip, c.pings_unique)} · cancelled trips: ${pct(c.pings_canceled_trip, c.pings_unique)} ·
         off-route (&gt; 40 m): ${pct(c.off_route, c.pings_service_day)} · backwards: ${pct(c.backwards, c.pings_service_day)}.<br>
         ${summary.traversals_good.toLocaleString('en')} of ${summary.traversals.toLocaleString('en')} traversals have no ping gap over 60 s and are shown.
-        Free-flow baseline for ${summary.free_flow.segments} segments (≥ ${summary.free_flow.min_samples} samples, ${summary.free_flow.window_days_found} day(s) of data);
-        segments without one count only stopped time as lost.<br>
+        Free-flow baseline for ${summary.free_flow.segments} ${streetsView() ? 'street pieces' : 'segments'} (≥ ${summary.free_flow.min_samples} samples, ${summary.free_flow.window_days_found} day(s) of data);
+        ${streetsView() ? 'pieces' : 'segments'} without one count only stopped time as lost.<br>
         Observed / scheduled time: ${summary.observed_vs_scheduled}. Static feed ${esc(summary.static_feed_version)}, method ${esc(summary.method_version)}.${dayCount > 1 ? '<br>Over several days, line delays and headway CV are averages of the daily figures, weighted by trips.' : ''}`;
 }
 
@@ -344,6 +376,7 @@ function renderPeriod() {
     if (days.length === 1) notes.push(`<strong>${fmtDay(days[0].day)}</strong>, ${days[0].holiday ? `public holiday (${esc(days[0].holiday)})` : TYPE_NAMES[days[0].type][0]}.`);
     else if (days.length) notes.push(`<strong>${days.length} days</strong>: ${counts.join(', ')}. Figures are averages per day.`);
     else notes.push('<strong>No processed days match.</strong> Try a longer range or another day type.');
+    if (range.without_streets.length) notes.push(`Left out because lines haven't been combined there yet: ${fmtDays(range.without_streets)}.`);
     if (range.missing.length) notes.push(`Missing: ${fmtDays(range.missing)}.`);
     if (range.partial.length) notes.push(`Incomplete recording, still included: ${fmtDays(range.partial)}.`);
     if (range.other_method.length) notes.push(`Left out because an older or newer method processed them: ${fmtDays(range.other_method.map((d) => d.day))}.`);
@@ -366,6 +399,15 @@ function showEmpty(message) {
 let processed = []; // newest first
 let request = 0;
 
+function fillLines() {
+    const names = new Set(summary.routes.map((r) => r.name));
+    if ($('line').value) names.add($('line').value); // keep the choice, even if it didn't run on these days
+    const chosen = $('line').value;
+    const sorted = [...names].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    $('line').replaceChildren(new Option('All lines', ''), ...sorted.map((n) => new Option(n, n)));
+    $('line').value = chosen;
+}
+
 async function load() {
     const from = $('day-from').value, to = $('day-to').value;
     const current = ++request; // a slow answer must not replace a newer selection
@@ -380,7 +422,9 @@ async function load() {
     document.body.classList.add('loading');
     $('period').textContent = 'Loading…';
     try {
-        const response = await fetch(`/api/analytics/range?${new URLSearchParams({ from, to, types: $('types').value })}`);
+        const response = await fetch(`/api/analytics/range?${new URLSearchParams({
+            from, to, types: $('types').value, view: $('view').value, ...(chosenLine() && { line: chosenLine() }),
+        })}`);
         const body = await response.json().catch(() => null);
         if (current !== request) return;
         if (!response.ok || !body) throw new Error(body?.error || `HTTP ${response.status}`);
@@ -389,8 +433,12 @@ async function load() {
         dayCount = Math.max(1, range.included.length);
         for (const el of document.querySelectorAll('.per-day')) el.textContent = perDay();
         for (const el of document.querySelectorAll('.mean-day')) el.textContent = dayCount > 1 ? ', average day' : '';
+        for (const el of document.querySelectorAll('.all-lines')) el.textContent = chosenLine() ? ', all lines' : '';
+        $('l-trav').textContent = streetsView() ? 'street pieces driven' : 'segment traversals';
+        $('l-worst').textContent = streetsView() ? 'street pieces' : 'segments';
         renderPeriod();
         if (summary) {
+            fillLines();
             renderVehicles();
             renderQuality();
             render();
@@ -431,6 +479,11 @@ async function init() {
         $(id).onchange = load;
     }
     $('types').onchange = load;
+    $('line').onchange = load;
+    $('view').onchange = () => {
+        $('line-label').hidden = !streetsView();
+        load();
+    };
     for (const b of $('presets').children) {
         b.onclick = () => {
             $('day-from').value = presetStart(+b.dataset.days);

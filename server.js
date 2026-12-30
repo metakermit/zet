@@ -51,7 +51,7 @@ const ANALYTICS_TTL_MS = parseInt(process.env.ANALYTICS_CACHE_TTL_MS || '600000'
 // Load once at startup so that the first visitor already gets real vehicle types.
 const routeTypes = createRouteTypes(archive, ANALYTICS_TTL_MS);
 routeTypes.current();
-const ANALYTICS_MAX_ENTRIES = 16; // a few MB each
+const ANALYTICS_MAX_BYTES = 100e6; // a range is 3 to 15 MB, and the service has 512 MB in all
 const analyticsCache = new Map(); // key -> { at, value }; Map order doubles as LRU order
 
 async function cached(key, load) {
@@ -63,7 +63,12 @@ async function cached(key, load) {
     }
     const value = await load();
     analyticsCache.set(key, { at: Date.now(), value });
-    while (analyticsCache.size > ANALYTICS_MAX_ENTRIES) analyticsCache.delete(analyticsCache.keys().next().value);
+    // Drop the least recently used, but always keep the newest.
+    let bytes = 0;
+    for (const [k, entry] of [...analyticsCache].reverse()) {
+        bytes += entry.value.byteLength ?? 0;
+        if (bytes > ANALYTICS_MAX_BYTES && k !== key) analyticsCache.delete(k);
+    }
     return value;
 }
 
@@ -93,14 +98,14 @@ app.get('/api/analytics/days', async (req, res) => {
 const rangesLoading = new Map();
 let rangeQueue = Promise.resolve();
 
-function rangeBody(from, to, types) {
-    const key = `range/${from}/${to}/${types.join(',')}`;
+function rangeBody({ from, to, types, view, line }) {
+    const key = `range/${from}/${to}/${types.join(',')}/${view}/${line ?? ''}`;
     if (!rangesLoading.has(key)) {
-        const load = rangeQueue.then(() => cached(key, async () => JSON.stringify(await loadRange({
-            from, to, types,
+        const load = rangeQueue.then(() => cached(key, async () => Buffer.from(JSON.stringify(await loadRange({
+            from, to, types, view, line,
             available: await processedDays(),
             getJson: async (k) => JSON.parse(await archive.get(k)),
-        }))));
+        })))));
         rangeQueue = load.catch(() => {});
         rangesLoading.set(key, load.finally(() => rangesLoading.delete(key)));
     }
@@ -108,16 +113,19 @@ function rangeBody(from, to, types) {
 }
 
 // Several days combined: ?from=YYYY-MM-DD&to=YYYY-MM-DD[&types=weekday,saturday,sunday,holiday]
+// [&view=segments|streets[&line=<line number>, with streets only]]
 app.get('/api/analytics/range', async (req, res) => {
     if (analyticsMisconfigured) return res.status(503).json({ error: 'analytics storage not configured' });
-    const { from, to } = req.query;
+    const { from, to, view = 'segments', line = null } = req.query;
     const asked = String(req.query.types ?? DAY_TYPES.join(',')).split(',');
     const types = DAY_TYPES.filter((t) => asked.includes(t)); // canonical order, so the cache key is too
     if (!isDate(String(from)) || !isDate(String(to)) || from > to) return res.status(400).json({ error: 'from and to must be dates, from first' });
     if (types.length !== asked.length) return res.status(400).json({ error: `types must be from ${DAY_TYPES.join(', ')}` });
     if ((Date.parse(to) - Date.parse(from)) / 86400000 >= MAX_RANGE_DAYS) return res.status(400).json({ error: `at most ${MAX_RANGE_DAYS} days` });
+    if (!['segments', 'streets'].includes(view)) return res.status(400).json({ error: 'view must be segments or streets' });
+    if (line !== null && (view !== 'streets' || !/^\w{1,6}$/.test(line))) return res.status(400).json({ error: 'line needs view=streets and a line number' });
     try {
-        const body = await rangeBody(from, to, types);
+        const body = await rangeBody({ from, to, types, view, line });
         res.set('Cache-Control', 'public, max-age=300').type('json').send(body);
     } catch (error) {
         console.error(`analytics range ${from}..${to} failed:`, error.message);

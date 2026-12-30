@@ -115,9 +115,9 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 Update this section when something here changes; it is where to look before picking up work.
 
-**Running on Render:** the web service, the ingest worker and the nightly job, with the archive and all outputs in R2. Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types.
+**Running on Render:** the web service, the ingest worker and the nightly job, with the archive and all outputs in R2. Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types, by stop-to-stop segment or by street piece with lines combined.
 
-**Not built:** Postgres + PostGIS tables, a dashboard view of the 200 m street pieces (the nightly job times rides on them), and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
+**Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
 ### Known data gaps
 
@@ -158,8 +158,8 @@ Decided: cut pieces of about 200 m from a saved copy of the OpenStreetMap networ
    The drop in 000400 comes mostly from bus lines 142, 290 and 137, which ZET now draws partly as straight hops across blocks; the smaller misses before it (295, 307, 308, 270) are mostly drawn that way too. Such stretches follow the shortest way by street instead (`misses-<feed>.geojson` lists them).
 2. Cut the pieces, with IDs that stay the same across feeds (`analytics/pieces.py`): built. Pieces last as long as the saved map.
 3. Time rides at the piece boundaries in the nightly job: built, to be checked on the first real days, above all bus positions against the redrawn shapes (`streets.redrawn_off_route` in `summary.json`). Watch its memory: the limit is 2 GB.
-4. Add a "Streets / Stop to stop" switch and a line filter to the dashboard.
-5. Reprocess past days from the raw archive.
+4. Add a "Stop to stop / Streets" switch and a line filter to the dashboard: built, tested on made-up days only. Stop to stop stays the default until enough days have street pieces.
+5. Reprocess past days from the raw archive. The nightly job gets to most of them by itself while it redoes days with old lane tags, a few per night.
 
 ### Lane tags and dwell at signals
 

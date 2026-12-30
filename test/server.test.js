@@ -83,6 +83,11 @@ test('pages and errors', async (t) => {
     assert.equal((await get('/analytics')).status, 200);
     assert.deepEqual(await (await get('/api/analytics/days')).json(), []);
     assert.equal((await get('/api/analytics/2026-01-01/summary.json')).status, 404);
+    const range = (query) => get(`/api/analytics/range?from=2026-01-01&to=2026-01-02${query}`);
+    assert.deepEqual((await (await range('&view=streets&line=109')).json()).segments.features, []);
+    for (const query of ['&view=roads', '&line=6', '&view=streets&line=..%2Fx', '&view=streets&line=6&line=7']) {
+        assert.equal((await range(query)).status, 400, query);
+    }
     const malformed = await get('/api/analytics/%E0%A4%A/summary.json');
     assert.equal(malformed.status, 400);
     assert.deepEqual(await malformed.json(), { error: 'Bad request' });
