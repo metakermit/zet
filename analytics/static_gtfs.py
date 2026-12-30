@@ -48,16 +48,13 @@ def build(zip_bytes, store, force=False):
     feed_info = _read(z, "feed_info.txt").iloc[0]
     version = feed_info["feed_version"]
     out = f"gtfs/{version}"
-    routes = _read(z, "routes.txt")[["route_id", "route_short_name", "route_long_name", "route_type"]]
-    routes["route_type"] = routes["route_type"].astype(int)
-    # For the live map: the newest feed's vehicle types in one small file. Written even
-    # when this version is already loaded, so feeds loaded before this file existed get it too.
-    route_types = {r: int(t) for r, t in zip(routes["route_id"], routes["route_type"])}
-    store.put("gtfs/route_types.json", json.dumps({"feed_version": version, "route_types": route_types}).encode())
     if store.exists(f"{out}/feed.json") and not force:
         print(f"feed {version} already loaded")
         return version
     store.put(f"{out}/source.zip", zip_bytes)
+
+    routes = _read(z, "routes.txt")[["route_id", "route_short_name", "route_long_name", "route_type"]]
+    routes["route_type"] = routes["route_type"].astype(int)
 
     stops = _read(z, "stops.txt")[["stop_id", "stop_name", "stop_lat", "stop_lon", "parent_station"]]
     stops["stop_lat"] = stops["stop_lat"].astype(float)
@@ -204,19 +201,33 @@ def version_for(store, service_date: str, trip_ids):
     return best
 
 
+def write_route_types(store):
+    """Write gtfs/route_types.json, the live map's tram/bus lookup, from the newest loaded feed."""
+    loaded = versions(store)
+    if not loaded:
+        return
+    version = loaded[-1]["feed_version"]
+    routes = stores.read_parquet(store, f"gtfs/{version}/routes.parquet")
+    types = {r: int(t) for r, t in zip(routes["route_id"], routes["route_type"])}
+    store.put("gtfs/route_types.json", json.dumps({"feed_version": version, "route_types": types}).encode())
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zip")
     ap.add_argument("--url", default=DEFAULT_URL)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
+    store = stores.from_env()
+    print(f"store: {store.description}")
+    # Before the download too: zet.hr doesn't always answer, and the live map can use a feed loaded earlier.
+    write_route_types(store)
     try:
         data = Path(args.zip).read_bytes() if args.zip else download(args.url)
     except OSError as e:
         raise SystemExit(f"static GTFS download failed: {e}")
-    store = stores.from_env()
-    print(f"store: {store.description}")
     build(data, store, force=args.force)
+    write_route_types(store)
 
 
 if __name__ == "__main__":
