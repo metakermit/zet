@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ZET time loss</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="date-range.css">
     <style>
         :root {
             --surface: #fcfcfb;
@@ -42,8 +43,8 @@
         h2 { font-size: 13px; font-weight: 600; margin: 22px 0 8px; }
         .sub { color: var(--ink-2); font-size: 13px; margin: 0 0 12px; }
         .filters { display: flex; flex-wrap: wrap; gap: 8px; }
-        .filters label { font-size: 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 3px; }
-        select, input[type=date] { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
+        .filters label, .filters .field { font-size: 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 3px; }
+        select { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
         .presets { display: flex; gap: 6px; margin: 8px 0; }
         .presets button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; }
         .presets button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
@@ -96,8 +97,10 @@
         <h1>Where ZET loses time</h1>
         <p class="sub">Time lost = stopped away from stops + running slower than free flow. <a href="/">Live map</a></p>
         <div class="filters">
-            <label>First day <input type="date" id="day-from" required></label>
-            <label>Last day <input type="date" id="day-to" required></label>
+            <div class="field"><span id="dates-label">Dates</span>
+                <button type="button" class="date-button" id="dates" aria-labelledby="dates-label dates" disabled>Choose dates</button>
+                <input type="hidden" id="day-from"><input type="hidden" id="day-to">
+            </div>
             <label>Day type
                 <select id="types">
                     <option value="weekday,saturday,sunday,holiday">All days</option>
@@ -182,6 +185,6 @@
     </aside>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="analytics.js"></script>
+<script type="module" src="analytics.js"></script>
 </body>
 </html>
