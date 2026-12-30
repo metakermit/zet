@@ -1,0 +1,85 @@
+/* Shared look of the live map and the analytics page. Colours and type follow the City of Zagreb
+   visual identity; Archivo stands in for the city's EXAT typeface, which is used if installed. */
+:root {
+    --blue: #0072BC;
+    --blue-dark: #00538A;
+    --navy: #0D366B;
+    --gold: #E0A847;
+    --green: #009444;
+    --ink: #000000;
+    --ink-2: #404040;
+    --line: #CCD3DD;
+    --border: #8A8D93;
+    --bg: #F2F3F6;
+    --card: #FFFFFF;
+    --tint: #E0EFF8;
+    /* map and chart ramp, light to dark; dark is worse */
+    --seq-1: #86B6EF; --seq-2: #5598E7; --seq-3: #2A78D6; --seq-4: #1C5CAB; --seq-5: #0D366B;
+    --no-data: #B9BEC6;
+    --font: EXAT, Archivo, Arial, sans-serif;
+    --serif: "Roboto Serif", Georgia, serif;
+    --shadow: 0 2px 12px rgba(0, 0, 0, .16);
+    font-family: var(--font);
+    color: var(--ink);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--blue); }
+a:hover { color: var(--blue-dark); }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+[hidden] { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Header */
+.site-header {
+    position: relative; z-index: 1200; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px 24px; padding: 8px 24px; background: var(--blue); color: #FFFFFF;
+}
+.brand { display: flex; align-items: center; gap: 14px; color: #FFFFFF; text-decoration: none; font-weight: 600; font-size: 23px; white-space: nowrap; }
+.brand:hover { color: #FFFFFF; }
+.brand .city { height: 48px; width: 39.7px; flex: none; display: block; }
+.brand .zet { height: 26px; width: auto; flex: none; display: block; }
+.site-nav { display: flex; gap: 4px; }
+.site-nav a {
+    display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 4px;
+    color: #FFFFFF; font-weight: 600; font-size: 15px; text-decoration: none; white-space: nowrap;
+}
+.site-nav a:hover { background: rgba(255, 255, 255, .16); }
+.site-nav a[aria-current=page] { background: #FFFFFF; color: var(--blue); }
+.site-nav svg { flex: none; }
+@media (max-width: 600px) {
+    .site-header { gap: 8px 4px; padding: 8px 10px; }
+    .brand { gap: 7px; font-size: 16px; }
+    .brand .zet { height: 19px; }
+    .site-nav { gap: 0; }
+    .site-nav a { gap: 4px; padding: 0 7px; font-size: 14px; }
+    .site-nav svg { width: 20px; height: 20px; }
+}
+
+/* Toggle buttons */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips button {
+    flex: none; min-height: 44px; padding: 0 16px; border-radius: 4px; border: 1px solid var(--border);
+    background: #FFFFFF; color: var(--ink); font-weight: 600; font-size: 15px;
+}
+.chips button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #FFFFFF; }
+
+/* Line number tile: trams blue, buses white with a black edge */
+.line-tile {
+    display: inline-block; flex: none; min-width: 38px; padding: 0 6px; height: 30px; line-height: 26px; border-radius: 2px;
+    border: 2px solid var(--blue); background: var(--blue); color: #FFFFFF; font-weight: 600; font-size: 16px; text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+.line-tile.bus { border-color: var(--ink); background: #FFFFFF; color: var(--ink); }
+
+.card { min-width: 0; padding: 20px; border-radius: 4px; background: var(--card); }
+
+/* Leaflet controls in the same look */
+.leaflet-container { font-family: var(--font); }
+.leaflet-touch .leaflet-bar, .leaflet-bar { border: 0; border-radius: 4px; box-shadow: 0 1px 4px rgba(0, 0, 0, .18); }
+.leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; color: var(--ink); font-size: 22px; }
+.leaflet-bar a:first-child { border-radius: 4px 4px 0 0; }
+.leaflet-bar a:last-child { border-radius: 0 0 4px 4px; }
+.leaflet-bar a:only-child { border-radius: 4px; }
