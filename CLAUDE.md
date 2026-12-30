@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Real-time map of Zagreb public transport (ZET trams and buses), being extended into an analytics tool that finds where vehicles lose time in traffic. **Read `PLAN.md` before any non-trivial work.** It holds the architecture, metrics, processing method and phases.
+Real-time map of Zagreb public transport (ZET trams and buses), being extended into an analytics tool that finds where vehicles lose time in traffic. **Read `PLAN.md` before any non-trivial work.** It holds the architecture, metrics, processing method and phases. Its "Current status" section lists what is built, known data gaps, decisions and next steps; keep it up to date in the same pull request as the work.
 
 ## Current code
 
@@ -15,12 +15,19 @@ Real-time map of Zagreb public transport (ZET trams and buses), being extended i
 
 ## Direction (see PLAN.md)
 
-- Hosting moves from Vercel to **Render**: web service, background worker (ingest), cron job (nightly processing), Postgres + PostGIS. Raw archive goes in Cloudflare R2 / Backblaze B2.
+- Hosting is on **Render** (moved from Vercel): web service, background worker (ingest) and cron job (nightly processing), with the raw archive and outputs in Cloudflare R2. Postgres + PostGIS is planned but doesn't exist yet.
 - Don't rely on TimescaleDB community features (compression, continuous aggregates); Render doesn't offer them. Plain Postgres + PostGIS.
 - The ingest worker archives **every raw protobuf snapshot**; that archive is the source of truth.
 - Processing jobs are Python (shapely, pandas, pyproj) and idempotent per service day. Derived rows carry `method_version`.
 - Geometry in EPSG:3765 (HTRS96/TM, metres).
 - Static GTFS loads are versioned per feed.
+
+## Working locally
+
+- Tests: `npm test`, and `npm run analytics:test` after `npm run analytics:setup`. Neither needs the network or a bucket. Both run on every pull request.
+- Nothing loads `.env` by itself. Export it first: `set -a; . ./.env; set +a`.
+- Without `ARCHIVE_S3_*` everything reads and writes `data/`. With it, `npm run ingest` and the analytics jobs write to the **production bucket**; use a read-only token unless that is intended.
+- This repository is public. Keep credentials and private links out of it.
 
 ## Conventions
 

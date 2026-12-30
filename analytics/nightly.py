@@ -5,7 +5,8 @@
 
 A day is missing when it has no derived/<date>/summary.json. Yesterday always
 gets a turn; the rest of the limit goes to older missing days, oldest first,
-because each day's free-flow baseline uses the days before it. Exits with
+because each day's free-flow baseline uses the days before it. Room left after
+that goes to days processed before their feed had lane and signal tags. Exits with
 status 1 if a day failed or yesterday has no data, so Render sends its
 cron-failure notification.
 
@@ -15,6 +16,7 @@ pings run until 06:00 the next morning.
 """
 
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -37,6 +39,21 @@ def missing_days(store, yesterday, look_back):
     done = {m[1] for k in store.list("derived/") if (m := re.fullmatch(r"derived/([\d-]{10})/summary\.json", k))}
     days = (f"{yesterday - timedelta(days=k):%Y-%m-%d}" for k in range(look_back - 1, -1, -1))
     return [d for d in days if d not in done]
+
+
+def untagged_days(store, yesterday, look_back):
+    """Days processed without OpenStreetMap tags whose feed has them by now, newest first."""
+    tagged = {m[1] for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
+    oldest, newest = f"{yesterday - timedelta(days=look_back - 1):%Y-%m-%d}", f"{yesterday:%Y-%m-%d}"
+    days = []
+    for key in store.list("derived/"):
+        m = re.fullmatch(r"derived/([\d-]{10})/summary\.json", key)
+        if not m or not oldest <= m[1] <= newest:
+            continue
+        summary = json.loads(store.get(key))
+        if not summary.get("osm") and summary.get("static_feed_version") in tagged:
+            days.append(m[1])
+    return sorted(days, reverse=True)
 
 
 def catch_up(missing, yesterday, limit, process):
@@ -113,6 +130,12 @@ def main():
         missing = missing_days(store, yesterday_date, args.look_back)
         print(f"missing days: {', '.join(missing) or 'none'}", flush=True)
     processed, no_data, failed = catch_up(missing, yesterday, args.limit, process)
+
+    if not args.date and len(processed) < args.limit:
+        untagged = untagged_days(store, yesterday_date, args.look_back)
+        print(f"days without lane tags: {', '.join(untagged) or 'none'}", flush=True)
+        for day in untagged[:args.limit - len(processed)]:
+            (processed if process(day) == 0 else failed).append(day)
 
     waiting = [d for d in missing if d not in {*processed, *no_data, *failed}]
     for label, days in [("processed", processed), ("no data archived", no_data), ("FAILED", failed),
