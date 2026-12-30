@@ -19,6 +19,9 @@
             --running: #2a78d6;
             --stopped: #eb6834;
             --dwell: #1baf7a;
+            /* Vehicle types; not the colours of where the time goes */
+            --tram: #2a78d6;
+            --bus: #4a3aa7;
             /* sequential (ordinal steps 250-700) */
             --seq-1: #86b6ef; --seq-2: #5598e7; --seq-3: #2a78d6; --seq-4: #1c5cab; --seq-5: #0d366b;
             font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -168,7 +171,9 @@
         <div class="note" id="lanes-note"></div>
 
         <h2>Vehicles in service<span class="all-lines"></span><span class="mean-day"></span></h2>
+        <div class="split-legend" id="vpm-legend"></div>
         <div class="chart" id="vpm"></div>
+        <div class="note" id="vpm-note"></div>
 
         <h2>Worst 20 <span id="l-worst">segments</span> by time lost<span class="per-day"></span></h2>
         <ol class="top" id="top"></ol>

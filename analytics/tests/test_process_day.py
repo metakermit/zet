@@ -5,13 +5,15 @@ the expected values here together with METHOD_VERSION.
 """
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import numpy as np
+import pandas as pd
 import pytest
 import shapely
 
 from analytics.geo import DenseShape
-from analytics.process_day import crossings, pick_crossings, project_trip, service_day_origin, split_time
+from analytics.process_day import crossings, pick_crossings, project_trip, service_day_origin, split_time, vehicles_per_minute
 
 STEP = 2.0  # DenseShape samples every 2 m, so distances are only that precise
 NAN = np.nan
@@ -169,3 +171,20 @@ class TestSplitTime:
 ])
 def test_service_day_origin_is_noon_minus_12_hours(service_date, expected):
     assert service_day_origin(service_date) == expected.timestamp()
+
+
+def test_vehicles_per_minute_counts_trams_and_buses_apart():
+    static = SimpleNamespace(trips=pd.DataFrame({"route_id": ["6", "109"]}, index=["tram-trip", "bus-trip"]),
+                             routes=pd.DataFrame({"route_type": [0, 3]}, index=["6", "109"]))
+    noon = int(datetime(2026, 12, 16, 11, tzinfo=timezone.utc).timestamp())  # 12:00 in Zagreb
+    pings = pd.DataFrame([
+        (noon, "t1", "tram-trip", "6"), (noon + 15, "t1", "tram-trip", "6"),  # seen twice, counted once
+        (noon, "t2", "not-in-feed", "6"),  # its line still says what it is
+        (noon, "b1", "bus-trip", "109"),
+        (noon, "x1", "not-in-feed", "999"),  # unknown line
+        (noon + 12 * 3600 + 60, "b1", "bus-trip", "109"),  # after midnight, no trams
+    ], columns=["poll_ts", "vehicle_id", "trip_id", "route_id"])
+    assert vehicles_per_minute(pings, static, "20261216") == [
+        {"t": 720, "minute": "12:00", "vehicles": 4, "trams": 2, "buses": 1},
+        {"t": 1441, "minute": "00:01", "vehicles": 1, "trams": 0, "buses": 1},
+    ]

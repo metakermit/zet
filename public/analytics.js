@@ -255,9 +255,23 @@ function renderLanes() {
             ? ` ${range.untagged.length} of ${dayCount} days were processed before signals were tagged, so the true figure is probably higher.` : ''}`;
 }
 
+const VEHICLE_TYPES = [
+    { key: 'trams', name: 'Trams', color: 'var(--tram)' },
+    { key: 'buses', name: 'Buses', color: 'var(--bus)' },
+];
+
 function renderVehicles() {
+    // Days processed before trams and buses were counted apart have only the total.
+    const typed = summary.vehicles_per_minute.filter((d) => d.trams != null);
+    const series = typed.length ? VEHICLE_TYPES : [{ key: 'vehicles', name: 'Vehicles', color: 'var(--running)' }];
     // t is minutes since the service date's midnight, so service after midnight continues past 24:00.
-    const data = summary.vehicles_per_minute.map((d) => ({ t: d.t, label: d.minute, v: d.vehicles }));
+    const data = typed.length ? typed : summary.vehicles_per_minute;
+    const untyped = range.without_vehicle_types;
+    $('vpm-legend').innerHTML = typed.length
+        ? series.map((s) => `<span><span class="swatch" style="background:${s.color}"></span>${s.name}</span>`).join('') : '';
+    $('vpm-note').textContent = !untyped.length ? ''
+        : typed.length ? `Without ${fmtDays(untyped)}, where trams and buses haven't been counted separately yet.`
+            : "Trams and buses haven't been counted separately for this period yet.";
     const el = $('vpm');
     if (data.length < 2) {
         el.innerHTML = '<p class="empty">Not enough data yet.</p>';
@@ -265,22 +279,22 @@ function renderVehicles() {
     }
     const W = el.clientWidth || 360, H = 110, padL = 30, padB = 18, padT = 8;
     const t0 = data[0].t, t1 = data[data.length - 1].t;
-    const vMax = Math.max(...data.map((d) => d.v));
+    const vMax = Math.max(...data.flatMap((d) => series.map((s) => d[s.key])));
     const yMax = Math.ceil(vMax / 50) * 50 || 50;
     const x = (t) => padL + ((t - t0) / Math.max(1, t1 - t0)) * (W - padL - 4);
     const y = (v) => padT + (1 - v / yMax) * (H - padT - padB);
     // Break the line where minutes are missing (no service or no data) instead of bridging the gap.
-    const path = data.map((d, i) => `${i && d.t - data[i - 1].t <= 5 ? 'L' : 'M'}${x(d.t).toFixed(1)},${y(d.v).toFixed(1)}`).join('');
+    const path = (key) => data.map((d, i) => `${i && d.t - data[i - 1].t <= 5 ? 'L' : 'M'}${x(d.t).toFixed(1)},${y(d[key]).toFixed(1)}`).join('');
     const ticks = [0, yMax / 2, yMax];
     const hourTicks = [];
     for (let h = Math.ceil(t0 / 60); h * 60 <= t1; h += Math.max(1, Math.ceil((t1 - t0) / 60 / 6))) hourTicks.push(h);
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Vehicles in service per minute">
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${typed.length ? 'Trams and buses' : 'Vehicles'} in service per minute">
         ${ticks.map((v) => `<line x1="${padL}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--grid)" stroke-width="1"/>
             <text x="${padL - 6}" y="${y(v) + 4}" font-size="10" text-anchor="end" fill="var(--muted)">${v}</text>`).join('')}
         ${hourTicks.map((h) => `<text x="${x(h * 60)}" y="${H - 4}" font-size="10" text-anchor="middle" fill="var(--muted)">${String(h % 24).padStart(2, '0')}:00</text>`).join('')}
-        <path d="${path}" fill="none" stroke="var(--running)" stroke-width="2" stroke-linejoin="round"/>
+        ${series.map((s) => `<path d="${path(s.key)}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round"/>`).join('')}
         <line id="vpm-x" y1="${padT}" y2="${H - padB}" stroke="var(--axis)" visibility="hidden"/>
-        <circle id="vpm-dot" r="4" fill="var(--running)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>
+        ${series.map((s) => `<circle class="vpm-dot" r="4" fill="${s.color}" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>`).join('')}
     </svg><div class="tip" id="vpm-tip" hidden></div>`;
     const svg = el.querySelector('svg');
     svg.onmousemove = (e) => {
@@ -289,22 +303,23 @@ function renderVehicles() {
         const t = t0 + ((px - padL) / (W - padL - 4)) * (t1 - t0);
         let best = data[0];
         for (const d of data) if (Math.abs(d.t - t) < Math.abs(best.t - t)) best = d;
-        const cx = x(best.t), cy = y(best.v);
+        const cx = x(best.t), cy = Math.min(...series.map((s) => y(best[s.key])));
         el.querySelector('#vpm-x').setAttribute('x1', cx);
         el.querySelector('#vpm-x').setAttribute('x2', cx);
         el.querySelector('#vpm-x').setAttribute('visibility', 'visible');
-        const dot = el.querySelector('#vpm-dot');
-        dot.setAttribute('cx', cx); dot.setAttribute('cy', cy); dot.setAttribute('visibility', 'visible');
+        el.querySelectorAll('.vpm-dot').forEach((dot, i) => {
+            dot.setAttribute('cx', cx); dot.setAttribute('cy', y(best[series[i].key])); dot.setAttribute('visibility', 'visible');
+        });
         const tip = $('vpm-tip');
         tip.hidden = false;
-        tip.textContent = `${best.label} · ${Math.round(best.v)} vehicles`;
+        tip.textContent = `${best.minute} · ${series.map((s) => `${Math.round(best[s.key])} ${s.name.toLowerCase()}`).join(' · ')}`;
         tip.style.left = `${(cx / W) * rect.width}px`;
         tip.style.top = `${(cy / H) * rect.height - 8}px`;
     };
     svg.onmouseleave = () => {
         $('vpm-tip').hidden = true;
         el.querySelector('#vpm-x').setAttribute('visibility', 'hidden');
-        el.querySelector('#vpm-dot').setAttribute('visibility', 'hidden');
+        for (const dot of el.querySelectorAll('.vpm-dot')) dot.setAttribute('visibility', 'hidden');
     };
 }
 
@@ -390,7 +405,7 @@ function showEmpty(message) {
     lines = new Map();
     legend.getContainer().innerHTML = '';
     for (const id of ['t-lost', 't-trav', 't-km']) $(id).textContent = '–';
-    for (const id of ['split', 'split-legend', 'vpm', 'routes', 'quality']) $(id).replaceChildren();
+    for (const id of ['split', 'split-legend', 'vpm-legend', 'vpm', 'vpm-note', 'routes', 'quality']) $(id).replaceChildren();
     const li = document.createElement('li');
     li.className = 'empty';
     li.textContent = message;

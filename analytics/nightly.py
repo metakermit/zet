@@ -7,7 +7,8 @@ A day is missing when it has no derived/<date>/summary.json. Yesterday always
 gets a turn; the rest of the limit goes to older missing days, oldest first,
 because each day's free-flow baseline uses the days before it. Room left after
 that goes to days processed before their feed had its current lane and signal tags
-or street pieces, oldest first for the same reason. Exits with
+or street pieces, or before trams and buses were counted apart, oldest first for
+the same reason. Exits with
 status 1 if a day failed or yesterday has no data, so Render sends its
 cron-failure notification.
 
@@ -44,7 +45,8 @@ def missing_days(store, yesterday, look_back):
 
 
 def outdated_days(store, yesterday, look_back):
-    """Days processed without the OpenStreetMap tags or street pieces that their feed has by now, or with older ones; oldest first."""
+    """Days processed without the OpenStreetMap tags or street pieces that their feed has by now, with older ones,
+    or without separate counts of trams and buses; oldest first."""
     rules = {m[1]: json.loads(store.get(k)).get("rules") for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
     pieces_of = functools.cache(lambda feed: pieces.current_method(store, feed))
     oldest, newest = f"{yesterday - timedelta(days=look_back - 1):%Y-%m-%d}", f"{yesterday:%Y-%m-%d}"
@@ -57,7 +59,8 @@ def outdated_days(store, yesterday, look_back):
         feed, used = summary.get("static_feed_version"), summary.get("osm")
         old_tags = feed in rules and (not used or used.get("rules") != rules[feed])
         method = pieces_of(feed)
-        if old_tags or (method and (summary.get("streets") or {}).get("method_version") != method):
+        one_count = any("trams" not in m for m in summary.get("vehicles_per_minute", []))
+        if old_tags or one_count or (method and (summary.get("streets") or {}).get("method_version") != method):
             days.append(m[1])
     return sorted(days)
 
@@ -139,7 +142,7 @@ def main():
 
     if not args.date and len(processed) < args.limit:
         outdated = outdated_days(store, yesterday_date, args.look_back)
-        print(f"days without current lane tags or street pieces: {', '.join(outdated) or 'none'}", flush=True)
+        print(f"days without current lane tags, street pieces or vehicle types: {', '.join(outdated) or 'none'}", flush=True)
         for day in outdated[:args.limit - len(processed)]:
             (processed if process(day) == 0 else failed).append(day)
 

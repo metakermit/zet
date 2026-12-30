@@ -411,6 +411,25 @@ def dwell_ambiguity(good, tram_routes):
     return out
 
 
+def vehicles_per_minute(pings, static, service_date):
+    """Vehicles in service per local minute: all of them, and trams and buses apart.
+
+    Uses snapshot time, so minutes before the archive started don't show partial counts. A vehicle on
+    a line that the static feed doesn't know counts only in the total.
+    """
+    minute = pd.to_datetime(pings["poll_ts"], unit="s", utc=True).dt.tz_convert(LOCAL_TZ).dt.floor("min")
+    # t = minutes since local midnight of the service date; past-midnight service continues at 24:00+, like GTFS.
+    midnight = pd.Timestamp(datetime.strptime(service_date, "%Y%m%d"), tz=LOCAL_TZ)
+    t = ((minute - midnight).dt.total_seconds() // 60).astype(int)
+    route_id = pings["trip_id"].map(static.trips["route_id"]).fillna(pings["route_id"])
+    route_type = route_id.map(static.routes["route_type"])
+    count = lambda rows: pings[rows].groupby(t[rows])["vehicle_id"].nunique()
+    counts = pd.DataFrame({"vehicles": pings.groupby(t)["vehicle_id"].nunique(), "trams": count(route_type == 0),
+                           "buses": count(route_type.notna() & (route_type != 0))}).fillna(0).astype(int)
+    return [{"t": int(m), "minute": f"{m // 60 % 24:02d}:{m % 60:02d}", **{k: int(v) for k, v in row.items()}}
+            for m, row in counts.iterrows()]
+
+
 def headway_cv(cross, routes):
     """Coefficient of variation of gaps between consecutive vehicles, per route and local hour."""
     c = cross.sort_values("cross_ts")
@@ -526,14 +545,6 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     bins["method_version"] = METHOD_VERSION
     store.put(f"{out}/segment_bins.parquet", stores.parquet_bytes(bins))
 
-    # Vehicles in service per local minute (by snapshot time, so minutes before the archive started don't show partial counts).
-    minute = pd.to_datetime(pings["poll_ts"], unit="s", utc=True).dt.tz_convert(tz).dt.floor("min")
-    # t = minutes since local midnight of the service date; past-midnight service continues at 24:00+, like GTFS.
-    midnight = pd.Timestamp(datetime.strptime(service_date, "%Y%m%d"), tz=tz)
-    t = ((minute - midnight).dt.total_seconds() // 60).astype(int)
-    vpm = pings.assign(t=t).groupby("t")["vehicle_id"].nunique()
-    vpm_out = [{"t": int(m), "minute": f"{m // 60 % 24:02d}:{m % 60:02d}", "vehicles": int(v)} for m, v in vpm.items()]
-
     # Per-route summary.
     routes = static.routes
     hw = headway_cv(cross, routes)
@@ -605,7 +616,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
         dwell_ambiguity(good, static.routes.index[static.routes["route_type"] == 0]),
         # Sanity check: observed vs scheduled time over the same segments (should be near 1).
         "observed_vs_scheduled": None if not sched_total else round(float(trav["duration_s"].sum() / sched_total), 3),
-        "vehicles_per_minute": vpm_out,
+        "vehicles_per_minute": vehicles_per_minute(pings, static, service_date),
         "routes": sorted(route_rows, key=lambda r: -r["lost_h"]),
     }
     # Written last: the dashboard lists a day only once its summary exists.
