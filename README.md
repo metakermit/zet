@@ -44,6 +44,16 @@ A real-time map application that displays the current positions of public transp
 - Vehicle positions are updated every 10 seconds
 - The map is centered on Zagreb with a zoom level suitable for viewing the entire city
 
+## Tests
+
+```bash
+npm test                 # Node: archive and feed decoding
+npm run analytics:setup  # once: creates .venv with the job and test dependencies
+npm run analytics:test   # Python: projection, stop crossings, time split
+```
+
+Neither suite needs the network, the ZET feed or a bucket. GitHub Actions runs both on every pull request and on `main`, with the Node version from `.nvmrc` and the Python version from `render.yaml`.
+
 ## Ingest worker (raw archive)
 
 `worker/ingest.js` polls the GTFS-RT feed every 10 s and archives each new snapshot as gzipped protobuf under `raw/YYYY/MM/DD/HH/YYYYMMDDTHHMMSSZ.pb.gz` (UTC fetch time). Byte-identical consecutive snapshots are skipped. If the archive is unreachable, snapshots are buffered in memory (up to ~1 h) and flushed when it recovers. A stats line is logged every minute, including the observed feed refresh interval.
@@ -82,7 +92,7 @@ export NODE_EXTRA_CA_CERTS=~/.macos-roots.pem
 
 - `zet-web` (web service): the live map, `/analytics` and `/api/vehicles`. Health check at `/healthz`.
 - `zet-ingest` (background worker): `npm run ingest`, archiving to an S3-compatible bucket.
-- `zet-nightly` (cron job, 05:30 UTC): `python -m analytics.nightly`, loads new static GTFS versions and processes yesterday's service day from the bucket back into it. Needs the `standard` plan (2 GB); a full day doesn't fit in 512 MB.
+- `zet-nightly` (cron job, 05:30 UTC): `python -m analytics.nightly`, loads new static GTFS versions and processes every missing service day of the last 28, up to 4 per run, from the bucket back into it. Needs the `standard` plan (2 GB); a full weekday peaks at about 1 GB.
 
 All three use the same `ARCHIVE_S3_*` variables. `zet-web` only reads (`derived/`), so it can have a read-only token.
 
@@ -97,7 +107,15 @@ One-time setup:
    ```
 3. In Render: **New → Blueprint**, pick this repo, and fill in the `ARCHIVE_S3_*` values it prompts for, for each service (they're `sync: false`, so never committed). Render only prompts when a Blueprint is first created: for a service or variable added later, set the values in that service's **Environment** tab. The endpoint is `https://<account>.r2.cloudflarestorage.com`, without the bucket name the R2 dashboard appends (both are accepted, but that's the form to use).
 4. Watch the worker logs for `ingest worker starting` with the S3 archive and `archive reachable`, then a `stats` line every minute with `archived` > 0 and `writeErrors` 0.
-5. After the first night, `zet-nightly`'s log ends with `done in … s` and `/analytics` lists the day. To process a day by hand, use **Trigger Run** on the cron job, or run `python -m analytics.nightly --date YYYY-MM-DD` from its shell.
+5. After the first night, `zet-nightly`'s log ends with `done in … s` and `/analytics` lists the day. Days that failed are picked up again by the next runs. To catch up sooner, use **Trigger Run** on the cron job; to reprocess one day, run `python -m analytics.nightly --date YYYY-MM-DD` with the bucket's variables set.
+6. Set up the alerts below.
+
+### Alerts when data stops
+
+Data that isn't recorded can't be recovered, so set up both:
+
+- **Within minutes: an uptime monitor on `https://zet.metakermit.com/api/freshness`.** Any service that alerts on an HTTP error works; check every 5 minutes or so. The endpoint answers 200 while fresh data is being archived and 503 when the newest snapshot, or the feed data inside it, is more than 15 minutes old (`FRESHNESS_MAX_AGE_S`, in seconds). The JSON body says which, and when the last snapshot was taken. Don't use it as Render's health check: Render would restart the web service because of a dead feed. That's what `/healthz` is for.
+- **The next morning: Render's failure notifications** (**Integrations → Notifications**, at least "Only failure notifications"). `zet-nightly` exits with status 1 when a day fails, or when nothing was archived for yesterday. Its last log lines list the days processed, failed, and without data. Older days without data are listed but don't fail the job.
 
 Builds run `npm ci`, so `package-lock.json` must stay committed and in sync with `package.json`. On redeploy the worker gets SIGTERM and up to 60 s to flush buffered snapshots.
 
@@ -109,7 +127,7 @@ Python jobs in `analytics/` turn the raw archive into per-segment time-loss stat
 PYTHON=python3.13 npm run analytics:setup   # once: creates .venv (tested with Python 3.13)
 npm run analytics:static                    # download + load ZET static GTFS into data/gtfs/<feed_version>/
 npm run analytics:process -- 2026-10-28     # process one service day into data/derived/2026-10-28/
-npm run analytics:nightly                   # what the cron job runs: static GTFS update + yesterday
+npm run analytics:nightly                   # what the cron job runs: static GTFS update + missing days
 npm run dev                                 # then open http://localhost:3000/analytics
 ```
 
