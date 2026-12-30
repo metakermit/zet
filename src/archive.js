@@ -60,17 +60,20 @@ class FileArchive {
 
 // Any S3-compatible store: Cloudflare R2, Backblaze B2, MinIO. Path-style URLs.
 class S3Archive {
-    constructor({ endpoint, bucket, region, accessKeyId, secretAccessKey }) {
+    constructor({ endpoint, bucket, region, accessKeyId, secretAccessKey, timeoutMs = 30000, retries }) {
         // The R2 dashboard shows the S3 URL with the bucket appended; don't add it twice.
         endpoint = endpoint.replace(/\/+$/, '');
         if (endpoint.endsWith(`/${bucket}`)) endpoint = endpoint.slice(0, -bucket.length - 1);
         this.baseUrl = `${endpoint}/${bucket}`;
-        this.client = new AwsClient({ accessKeyId, secretAccessKey, region, service: 's3' });
+        this.client = new AwsClient({ accessKeyId, secretAccessKey, region, service: 's3', retries });
+        this.timeoutMs = timeoutMs;
         this.description = `s3 (${this.baseUrl})`;
     }
 
     async request(url, init) {
-        const response = await this.client.fetch(url, init);
+        // Covers the whole request: aws4fetch's own retries and reading the body.
+        const signal = AbortSignal.timeout(this.timeoutMs);
+        const response = await this.client.fetch(url, { ...init, signal });
         if (!response.ok) {
             const text = await response.text();
             const error = new Error(`S3 ${init?.method || 'GET'} ${url} failed: ${response.status} ${text.slice(0, 300)}`);
@@ -112,7 +115,9 @@ export function isNotFound(error) {
     return error?.code === 'ENOENT' || error?.status === 404;
 }
 
-export function createArchive(env = process.env) {
+// timeoutMs and retries only apply to S3. By default aws4fetch retries 5xx and 429
+// up to 10 times with backoff; pass retries: 0 if the caller does its own retrying.
+export function createArchive(env = process.env, { timeoutMs, retries } = {}) {
     if (env.ARCHIVE_S3_BUCKET) {
         const missing = ['ARCHIVE_S3_ENDPOINT', 'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY']
             .filter((name) => !env[name]);
@@ -125,6 +130,8 @@ export function createArchive(env = process.env) {
             region: env.ARCHIVE_S3_REGION || 'auto',
             accessKeyId: env.ARCHIVE_S3_ACCESS_KEY_ID,
             secretAccessKey: env.ARCHIVE_S3_SECRET_ACCESS_KEY,
+            timeoutMs,
+            retries,
         });
     }
     return new FileArchive(env.ARCHIVE_DIR || join(process.cwd(), 'data'));
