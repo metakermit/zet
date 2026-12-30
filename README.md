@@ -149,7 +149,7 @@ What it does, per service day (see PLAN.md for the reasoning):
 
 ### Lane separation and traffic signals
 
-`python -m analytics.osm` tags each static feed's segments from one saved copy of OpenStreetMap (`streets/<map_date>/osm.json.gz`). The nightly job does it once per feed version. The first time, it downloads [Geofabrik's Croatia extract](https://download.geofabrik.de/europe/croatia.html) (about 200 MB, needs that much temporary disk) and keeps the part around ZET's lines; a public Overpass server is the fallback. If neither can be reached it processes the day without tags and tries again the next night, and the log says what happened for each address. Days processed before tagging need reprocessing to show the tags. Use `--new-map` to pick up later map edits.
+`python -m analytics.osm` tags each static feed's segments from one saved copy of OpenStreetMap (`streets/<map_date>/osm.json.gz`). The nightly job does it once per feed version. The first time, it downloads [Geofabrik's Croatia extract](https://download.geofabrik.de/europe/croatia.html) (about 200 MB, needs that much temporary disk) and keeps the part around ZET's lines; a public Overpass server is the fallback. If neither can be reached it processes the day without tags and tries again the next night, and the log says what happened for each address. Days processed before their feed was tagged are processed again by the next runs, newest first, when no missing days need the turn (same 28-day window, up to 4 days per run in all). Use `--new-map` to pick up later map edits.
 
 - **separated**: at least 80% of the segment (where known) is on track or road closed to cars.
 - **mixed**: at least 80% is shared with cars. A road with no bus or tram lane mapped counts as shared.
