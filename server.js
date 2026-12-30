@@ -6,6 +6,7 @@ import ZagrebGTFSClient from './src/index.js';
 import { createArchive, isNotFound } from './src/archive.js';
 import { loadRange, MAX_RANGE_DAYS } from './src/analytics-range.js';
 import { DAY_TYPES, isDate } from './src/day-types.js';
+import { checkFreshness } from './src/freshness.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -208,6 +209,32 @@ app.get('/api/analytics/:day/:file(summary.json|segments.geojson)', async (req, 
         console.error(`analytics ${day}/${file} failed:`, error.message);
         res.status(502).json({ error: 'analytics storage unavailable' });
     }
+});
+
+// For an uptime monitor: 503 when the archive has stopped getting fresh data.
+// Separate from /healthz, or Render would restart the web service over a dead feed.
+const FRESHNESS_MAX_AGE_S = parseInt(process.env.FRESHNESS_MAX_AGE_S || '900', 10);
+const FRESHNESS_CACHE_MS = 60000;
+let freshness = { at: 0, promise: null };
+
+app.get('/api/freshness', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (analyticsMisconfigured) return res.status(503).json({ ok: false, reason: 'archive storage not configured' });
+    if (Date.now() - freshness.at > FRESHNESS_CACHE_MS) {
+        // Cache the promise, errors included, so requests can't pile up on the bucket.
+        freshness = {
+            at: Date.now(),
+            promise: checkFreshness(archive, client.FeedMessage, {
+                prefix: process.env.ARCHIVE_PREFIX || 'raw',
+                maxAgeS: FRESHNESS_MAX_AGE_S,
+            }).catch((error) => {
+                console.error('freshness check failed:', error.message);
+                return { ok: false, reason: 'archive storage unavailable' };
+            }),
+        };
+    }
+    const status = await freshness.promise;
+    res.status(status.ok ? 200 : 503).json(status);
 });
 
 app.get('/analytics', (req, res) => {
