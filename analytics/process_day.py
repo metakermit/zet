@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from . import LOCAL_TZ, METHOD_VERSION
+from . import LOCAL_TZ, METHOD_VERSION, osm
 from . import store as stores
 from .geo import dense_shape, to_metric
 from .pings import read_pings
@@ -31,6 +31,8 @@ OFF_ROUTE_M = 40.0        # farther than this from the shape: detour / bad ping
 REANCHOR_AFTER = 3        # consecutive off-route pings before searching the whole shape
 STOPPED_SPEED_MS = 1.0    # slower than this between pings counts as stopped
 DWELL_RADIUS_M = 30.0     # stopped within this distance of a stop is dwell
+SIGNAL_AHEAD_M = 50.0     # dwell with a traffic signal this close ahead may be a queue at the light
+SIGNAL_BEHIND_M = 10.0    # GPS noise allowance: a vehicle at the stop line can appear just past it
 MAX_GAP_S = 60.0          # traversals with a longer ping gap are excluded from fine stats
 DEPART_M = 10.0           # a trip departs its first stop when it gets this far past it (beats terminus GPS jitter)
 FREE_FLOW_QUANTILE = 0.15
@@ -63,6 +65,8 @@ class Static:
         ps = read("pattern_stops").sort_values(["pattern_id", "idx"])
         self.pattern_stops = {pid: g.reset_index(drop=True) for pid, g in ps.groupby("pattern_id")}
         self.stop_times = read("stop_times", filters=[("trip_id", "in", set(trip_ids))])
+        # None until analytics.osm has tagged this feed; everything else works without.
+        self.segment_tags, self.shape_signals, self.osm_meta = osm.load_tags(store, version) or (None, {}, None)
 
     def dense(self, shape_id):
         return dense_shape(shape_id, self.shapes.at[shape_id, "wkb"])
@@ -141,8 +145,19 @@ def pick_crossings(tc):
     return pick
 
 
-def split_time(t, d, stop_d):
+def signal_ahead(d, signal_d):
+    """Whether each position has a traffic signal just ahead (sorted signal distances on the same shape)."""
+    if not len(signal_d):
+        return np.zeros(len(d), bool)
+    k = np.searchsorted(signal_d, d - SIGNAL_BEHIND_M, side="left")
+    return (k < len(signal_d)) & (signal_d[np.minimum(k, len(signal_d) - 1)] - d <= SIGNAL_AHEAD_M)
+
+
+def split_time(t, d, stop_d, signal_d=()):
     """Cumulative dwell / stopped-elsewhere / running seconds at each ping.
+
+    dwell_signal is the part of dwell with a signal just ahead, where boarding
+    can't be told from queueing. It is a measurement only: it stays in dwell.
 
     Each ping interval is one category; interpolating these cumulative series at
     any two instants gives the split for the time in between.
@@ -156,6 +171,7 @@ def split_time(t, d, stop_d):
         "dwell": stopped & near,
         "stopped": stopped & ~near,
         "running": ~stopped,
+        "dwell_signal": stopped & near & signal_ahead(mid, np.asarray(signal_d, float)),
     }
     return {name: np.concatenate([[0.0], np.cumsum(np.where(mask, dt, 0.0))]) for name, mask in cats.items()}
 
@@ -183,6 +199,8 @@ def process_trips(pings, static, service_date):
         stop_d = ps["dist_m"].to_numpy()
         sched_t = origin + sched["dep_s"].to_numpy().astype(float)
         dense = static.dense(trip["shape_id"])
+        signal_d = static.shape_signals.get(trip["shape_id"], ())
+        stop_at_signal = signal_ahead(stop_d, np.asarray(signal_d, float))
 
         t = g["ts"].to_numpy().astype(float)
         d, runs = project_trip(t, g["x"].to_numpy(), g["y"].to_numpy(), dense, sched_t, stop_d, stats)
@@ -212,7 +230,7 @@ def process_trips(pings, static, service_date):
         # A traversal needs both its crossings from the same run, to split its time.
         for r in np.unique(pick[pick >= 0]):
             tr, dr, tc, gap = tracks[r]
-            cum = split_time(tr, dr, stop_d)
+            cum = split_time(tr, dr, stop_d, signal_d)
             cum_at = {k: np.interp(tc, tr, v) for k, v in cum.items()}
             dt = np.diff(tr)
             for i in range(len(stop_d) - 1):
@@ -231,11 +249,14 @@ def process_trips(pings, static, service_date):
                     max_gap,
                     sched_t[i + 1] - sched_t[i],
                     (exit_ - sched_t[i + 1]) - (entry - sched_t[i]),
+                    cum_at["dwell_signal"][i + 1] - cum_at["dwell_signal"][i],
+                    bool(stop_at_signal[i] or stop_at_signal[i + 1]),
                 ))
 
     trav = pd.DataFrame(trav_rows, columns=[
         "segment_id", "trip_id", "vehicle_id", "route_id", "stop_idx", "entry_ts", "exit_ts", "duration_s",
-        "dwell_s", "stopped_s", "running_s", "max_gap_s", "scheduled_s", "delay_growth_s"])
+        "dwell_s", "stopped_s", "running_s", "max_gap_s", "scheduled_s", "delay_growth_s",
+        "dwell_signal_s", "signal_at_stop"])
     cross = pd.DataFrame(cross_rows, columns=[
         "trip_id", "vehicle_id", "route_id", "direction_id", "stop_idx", "stop_id", "cross_ts", "scheduled_ts", "gap_s"])
     cross["delay_s"] = cross["cross_ts"] - cross["scheduled_ts"]
@@ -271,6 +292,31 @@ def free_flow(store, today_trav, service_date, min_samples):
     return ff[ff["ff_samples"] >= min_samples], len(codes)
 
 
+def dwell_ambiguity(good, tram_routes):
+    """How much dwell could really be queueing at signals, per mode.
+
+    upper_bound_h is all dwell with a signal just ahead. estimate_h compares
+    traversals with a signal at either stop against those without: the extra
+    dwell per traversal, times their number. Stops at big junctions may simply
+    be busier, so the estimate is indicative, not a correction.
+    """
+    out = {}
+    is_tram = good["route_id"].isin(tram_routes)
+    for mode, g in (("tram", good[is_tram]), ("bus", good[~is_tram])):
+        at, away = g[g["signal_at_stop"].astype(bool)], g[~g["signal_at_stop"].astype(bool)]
+        upper = float(at["dwell_signal_s"].sum())
+        row = {"dwell_h": round(float(g["dwell_s"].sum()) / 3600, 2), "upper_bound_h": round(upper / 3600, 2),
+               "traversals_at_signal": len(at), "traversals_away": len(away),
+               "mean_dwell_at_signal_s": None, "mean_dwell_away_s": None, "estimate_h": None}
+        if len(at) and len(away):
+            extra = (at["dwell_s"].mean() - away["dwell_s"].mean()) * len(at)
+            row.update(mean_dwell_at_signal_s=round(float(at["dwell_s"].mean()), 1),
+                       mean_dwell_away_s=round(float(away["dwell_s"].mean()), 1),
+                       estimate_h=round(float(np.clip(extra, 0, upper)) / 3600, 2))
+        out[mode] = row
+    return out
+
+
 def headway_cv(cross, routes):
     """Coefficient of variation of gaps between consecutive vehicles, per route and local hour."""
     c = cross.sort_values("cross_ts")
@@ -280,6 +326,16 @@ def headway_cv(cross, routes):
     g = c.groupby(["route_id", "hour"])["gap"]
     out = pd.DataFrame({"gaps": g.size(), "mean_headway_s": g.mean(), "cv": g.std() / g.mean()}).reset_index()
     return out[out["gaps"] >= 10]
+
+
+def segment_tag_properties(static, seg_id, signal_at_stop):
+    """OpenStreetMap tags for the dashboard; empty when the feed isn't tagged."""
+    if static.segment_tags is None:
+        return {}
+    tag = static.segment_tags.loc[seg_id]
+    return {"separation": tag["separation"], "separation_checked": bool(tag["checked"]),
+            "reserved_share": float(tag["reserved_share"]), "signals": int(tag["signals"]),
+            "signal_at_stop": signal_at_stop}
 
 
 def write_outputs(store, out, service_date, static, pings, coverage, trav, cross, km, stats, ff, ff_days, min_samples):
@@ -302,6 +358,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     agg_cols = dict(n=("duration_s", "size"), duration_s=("duration_s", "sum"), dwell_s=("dwell_s", "sum"),
                     stopped_s=("stopped_s", "sum"), running_s=("running_s", "sum"), lost_s=("lost_s", "sum"),
                     excess_running_s=("excess_running_s", "sum"), delay_growth_s=("delay_growth_s", "sum"),
+                    dwell_signal_s=("dwell_signal_s", "sum"), signal_at_stop=("signal_at_stop", "max"),
                     median_duration_s=("duration_s", "median"))
     day_type = {5: "saturday", 6: "sunday"}.get(datetime.strptime(service_date, "%Y%m%d").weekday(), "weekday")
     bins = good.groupby(["segment_id", "bin15"]).agg(**agg_cols).reset_index()
@@ -345,7 +402,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     for seg_id, h in hourly.groupby(level=0):
         seg = static.segments.loc[seg_id]
         by_hour = {int(hr): [int(r.n), round(r.duration_s), round(r.dwell_s), round(r.stopped_s), round(r.running_s),
-                             round(r.lost_s), round(r.delay_growth_s)]
+                             round(r.lost_s), round(r.delay_growth_s), round(r.dwell_signal_s)]
                    for (_, hr), r in h.iterrows()}
         route_names = sorted({routes.at[r, "route_short_name"] for r in seg["route_ids"].split(",") if r in routes.index},
                              key=lambda s: (len(s), s))
@@ -361,6 +418,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
                 "tram": any(routes.at[r, "route_type"] == 0 for r in seg["route_ids"].split(",") if r in routes.index),
                 "free_flow_s": None if seg_id not in ff.index else round(float(ff.at[seg_id, "free_flow_s"]), 1),
                 "suspect_stops": bool(seg["stop_offset_m"] > 60),
+                **segment_tag_properties(static, seg_id, bool(h["signal_at_stop"].any())),
                 "h": by_hour,
             },
         })
@@ -380,6 +438,9 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
         "km_driven": round(float(km["metres"].sum()) / 1000, 1),
         "vehicle_hours": {k: round(float(good[k].sum()) / 3600, 2)
                           for k in ["duration_s", "dwell_s", "stopped_s", "running_s", "excess_running_s", "lost_s"]},
+        "osm": static.osm_meta,
+        "dwell_ambiguity": None if static.osm_meta is None else
+        dwell_ambiguity(good, static.routes.index[static.routes["route_type"] == 0]),
         # Sanity check: observed vs scheduled time over the same segments (should be near 1).
         "observed_vs_scheduled": None if not sched_total else round(float(trav["duration_s"].sum() / sched_total), 3),
         "vehicles_per_minute": vpm_out,
