@@ -6,7 +6,7 @@ from datetime import date
 import pandas as pd
 import pytest
 
-from analytics import METHOD_VERSION, nightly, process_day
+from analytics import METHOD_VERSION, nightly, pieces, process_day
 from analytics.process_day import EXIT_NO_DATA, free_flow
 from analytics.static_gtfs import version_for
 from analytics.store import FileStore, parquet_bytes
@@ -29,7 +29,7 @@ class TestMissingDays:
         assert nightly.missing_days(store, date(2026, 12, 29), 2) == ["2026-12-28", "2026-12-29"]
 
 
-def test_untagged_days(store):
+def test_outdated_days(store):
     def day(date, **summary):
         store.put(f"derived/{date}/summary.json", json.dumps(summary).encode())
 
@@ -40,7 +40,15 @@ def test_untagged_days(store):
     day("2026-12-27", static_feed_version="400", osm={"feed_version": "400", "rules": 2})
     day("2026-12-24", static_feed_version="400", osm={"feed_version": "400"})  # tagged by the first rules
     day("2026-12-28", static_feed_version="401", osm=None)  # its feed has no tags yet, so it would stay untagged
-    assert nightly.untagged_days(store, date(2026, 12, 29), 10) == ["2026-12-26", "2026-12-25", "2026-12-24"]
+    assert nightly.outdated_days(store, date(2026, 12, 29), 10) == ["2026-12-24", "2026-12-25", "2026-12-26"]
+
+    store.put("streets/2026-12-30/osm.json.gz", b"")
+    store.put("streets/2026-12-30/pieces-401.json", b"{}")
+    current = {"method_version": f"{pieces.VERSION}/2026-12-30"}
+    day("2026-12-27", static_feed_version="401", streets=current)
+    day("2026-12-28", static_feed_version="401", streets={"method_version": "streets-0/2026-12-30"})
+    day("2026-12-29", static_feed_version="401", streets=None)
+    assert nightly.outdated_days(store, date(2026, 12, 29), 3) == ["2026-12-28", "2026-12-29"]
 
 
 class TestCatchUp:
@@ -95,8 +103,8 @@ class TestMain:
     def test_success(self, run_main):
         assert len(run_main([0, 0])) == 2
 
-    def test_room_left_goes_to_untagged_days(self, run_main, monkeypatch):
-        monkeypatch.setattr(nightly, "untagged_days", lambda *a: ["2026-12-20", "2026-12-19", "2026-12-18"])
+    def test_room_left_goes_to_outdated_days(self, run_main, monkeypatch):
+        monkeypatch.setattr(nightly, "outdated_days", lambda *a: ["2026-12-20", "2026-12-19", "2026-12-18"])
         days = run_main([0, 0, 0, 0])  # the limit is 4 and two days were missing
         assert days[2:] == ["2026-12-20", "2026-12-19"]
 

@@ -114,11 +114,27 @@ export function mergeSummaries(summaries) {
     };
 }
 
+// The street-piece figures of a day's summary, in the place of the stop-to-stop ones.
+const streetSummary = ({ streets, ...s }) => ({
+    ...s,
+    method_version: streets.method_version,
+    traversals: streets.traversals,
+    traversals_good: streets.traversals_good,
+    free_flow: { ...streets.free_flow, segments: streets.free_flow.pieces },
+});
+
+// Only the pieces one line uses, with that line's sums.
+function forLine(features, byPiece = {}) {
+    return features.filter((f) => byPiece[f.properties.id])
+        .map((f) => ({ ...f, properties: { ...f.properties, h: byPiece[f.properties.id] } }));
+}
+
 /**
  * from, to: YYYY-MM-DD, inclusive. types: day types to include. available: all processed days.
+ * view: 'segments' (stop to stop) or 'streets' (~200 m pieces shared by lines); line: only that line's rides (streets only).
  * getJson(key): parsed object from the archive.
  */
-export async function loadRange({ from, to, types = DAY_TYPES, available, getJson }) {
+export async function loadRange({ from, to, types = DAY_TYPES, available, getJson, view = 'segments', line = null }) {
     const processed = new Set(available);
     const wanted = datesBetween(from, to).filter((d) => types.includes(dayType(d)));
     // Dates outside the archive's lifetime were never expected, so they aren't "missing".
@@ -126,10 +142,12 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
     const last = available.reduce((a, b) => (a > b ? a : b), '');
     const missing = wanted.filter((d) => !processed.has(d) && d > first && d < last);
 
-    const found = await mapLimit(wanted.filter((d) => processed.has(d)), FETCH_CONCURRENCY, async (day) => {
+    const all = await mapLimit(wanted.filter((d) => processed.has(d)), FETCH_CONCURRENCY, async (day) => {
         const summary = await getJson(`derived/${day}/summary.json`);
-        return { day, summary, method: summary.method_version };
+        const usable = view === 'streets' ? summary.streets && streetSummary(summary) : summary;
+        return { day, summary: usable, method: usable?.method_version };
     });
+    const found = all.filter((d) => d.summary);
     const method = pickMethod(found);
     const included = found.filter((d) => d.method === method);
 
@@ -138,6 +156,8 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
         from, to, types, missing,
         included: included.map(({ day }) => ({ day, type: dayType(day), holiday: holidayName(day) })),
         other_method: found.filter((d) => d.method !== method).map(({ day, method: m }) => ({ day, method_version: m })),
+        // Processed before street pieces existed.
+        without_streets: all.filter((d) => !d.summary).map((d) => d.day),
         // Processed without OpenStreetMap tags: no count of dwell near signals.
         untagged: included.filter((d) => !d.summary.osm).map((d) => d.day),
         partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
@@ -146,10 +166,14 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
 
     // Fetch in parallel but add in date order, dropping each day once it's added.
     const segments = new Map();
-    for (let i = 0; i < included.length; i += FETCH_CONCURRENCY) {
-        const batch = await Promise.all(included.slice(i, i + FETCH_CONCURRENCY)
-            .map(({ day }) => getJson(`derived/${day}/segments.geojson`)));
-        for (const g of batch) addFeatures(segments, g.features);
+    const atOnce = view === 'streets' ? 1 : FETCH_CONCURRENCY; // those files are about twice the size
+    for (let i = 0; i < included.length; i += atOnce) {
+        const batch = await Promise.all(included.slice(i, i + atOnce)
+            .map(async ({ day }) => {
+                const { features } = await getJson(`derived/${day}/${view}.geojson`);
+                return line ? forLine(features, (await getJson(`derived/${day}/street_lines.json`))[line]) : features;
+            }));
+        for (const features of batch) addFeatures(segments, features);
     }
     const features = [...segments.values()].map(({ feature, h }) => ({ ...feature, properties: { ...feature.properties, h } }));
     return {

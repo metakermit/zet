@@ -98,6 +98,8 @@ def test_a_shape_that_fits_is_not_redrawn():
 def test_day_with_pieces(store, monkeypatch):  # noqa: F811
     joints = {200: 101, 300: 202}
     elements = [{**e, "nodes": [joints.get(n, n) for n in e["nodes"]]} if "nodes" in e else e for e in OSM["elements"]]
+    named = next(i for i, e in enumerate(elements) if "railway" in e["tags"])  # only one street has a name
+    elements = [{**e, "tags": {**{k: v for k, v in e["tags"].items() if k != "name"}, **({"name": "Ilica"} if i == named else {})}} for i, e in enumerate(elements)]
     before = process_day(store, DATE, min_samples=3)
     segments = store.get(f"derived/{DATE}/segments.geojson")
     assert before["streets"] is None
@@ -110,6 +112,7 @@ def test_day_with_pieces(store, monkeypatch):  # noqa: F811
     assert after["vehicle_hours"] == before["vehicle_hours"]
 
     found = {f["properties"]["id"]: f["properties"] for f in json.loads(store.get(f"derived/{DATE}/streets.geojson"))["features"]}
+    assert {p["street"] for p in found.values()} == {"Ilica", None}
     tram = {k: p for k, p in found.items() if p["tram"]}
     assert len(tram) == 15 and all(p["routes"] == ["4"] for p in tram.values())
     total = lambda ps, i: sum(row[i] for p in ps.values() for row in p["h"].values())
