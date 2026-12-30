@@ -116,11 +116,12 @@ async function sha256(bytes) {
 export async function pollFeed(url, state, config, { fetch: fetchImpl = fetch, now = Date.now } = {}) {
     const fetchedAt = now();
     const result = { kind: 'error', status: null, error: null, retryAfterMs: null, fetchedAt };
+    const limit = deadline(config.timeoutMs);
     try {
         const response = await fetchImpl(url, {
             headers: requestHeaders(state, config),
             redirect: 'follow',
-            signal: AbortSignal.timeout(config.timeoutMs),
+            signal: limit.signal,
         });
         result.status = response.status;
         result.retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), fetchedAt);
@@ -159,9 +160,24 @@ export async function pollFeed(url, state, config, { fetch: fetchImpl = fetch, n
         return { ...result, kind: 'new', bytes, feed };
     } catch (error) {
         const cause = error.cause?.code || error.cause?.message;
-        result.error = error.name === 'TimeoutError' ? `no answer within ${config.timeoutMs} ms` : `${error.message}${cause ? ` (${cause})` : ''}`;
+        result.error = limit.expired() ? `no answer within ${config.timeoutMs} ms` : `${error.message}${cause ? ` (${cause})` : ''}`;
         return result;
+    } finally {
+        limit.clear();
     }
+}
+
+// A time limit for a request and its body, to be cleared when the work is done.
+// AbortSignal.timeout() can't be cancelled, and on Cloudflare its pending timer kept every run
+// of the Durable Object open for the whole timeout (seen in production on 2026-12-30).
+export function deadline(ms) {
+    const controller = new AbortController();
+    let expired = false;
+    const timer = setTimeout(() => {
+        expired = true;
+        controller.abort(new DOMException(`no answer within ${ms} ms`, 'TimeoutError'));
+    }, ms);
+    return { signal: controller.signal, expired: () => expired, clear: () => clearTimeout(timer) };
 }
 
 // What to remember after `result`, and how long to wait before the next request.

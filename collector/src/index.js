@@ -11,7 +11,7 @@
 // backoff, slower pace after a 429) survives restarts.
 
 import { DurableObject } from 'cloudflare:workers';
-import { describe, feedConfig, initialState, parseRetryAfter, politePoll, requestHeaders } from '../../src/polite-feed.js';
+import { deadline, describe, feedConfig, initialState, parseRetryAfter, politePoll, requestHeaders } from '../../src/polite-feed.js';
 import { LATEST_KEY, snapshotKey, STATIC_META_KEY, STATIC_ZIP_KEY } from '../../src/snapshot-key.js';
 
 // ZET publishes about every 10 s; asking more often only fetches the same thing.
@@ -136,9 +136,10 @@ export class FeedCollector extends DurableObject {
         const now = Date.now();
         if (now < (meta.notBefore ?? 0)) return;
         const next = { ...meta, checkedAt: now, notBefore: 0, error: null };
+        const limit = deadline(STATIC_TIMEOUT_MS);
         try {
             const headers = requestHeaders(meta, { userAgent: configFrom(this.env).userAgent, accept: STATIC_ACCEPT });
-            const response = await fetch(this.env.STATIC_URL, { headers, signal: AbortSignal.timeout(STATIC_TIMEOUT_MS) });
+            const response = await fetch(this.env.STATIC_URL, { headers, signal: limit.signal });
             next.status = response.status;
             if (response.status === 200) {
                 const zip = new Uint8Array(await response.arrayBuffer());
@@ -159,7 +160,9 @@ export class FeedCollector extends DurableObject {
                 }
             }
         } catch (error) {
-            next.error = error.name === 'TimeoutError' ? `no answer within ${STATIC_TIMEOUT_MS} ms` : error.message;
+            next.error = limit.expired() ? `no answer within ${STATIC_TIMEOUT_MS} ms` : error.message;
+        } finally {
+            limit.clear();
         }
         if (next.error) console.warn(`static GTFS check failed: ${next.error}`);
         await this.ctx.storage.put('static', next);
