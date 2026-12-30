@@ -6,11 +6,13 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test \"test/*.test.js\"",
     "dev": "nodemon --inspect server.js",
     "ingest": "node worker/ingest.js",
     "ingest:dev": "nodemon --watch worker --watch src worker/ingest.js",
     "archive:inspect": "node scripts/inspect-archive.js",
-    "analytics:setup": "${PYTHON:-python3} -m venv .venv && .venv/bin/pip install -r analytics/requirements.txt",
+    "analytics:setup": "${PYTHON:-python3} -m venv .venv && .venv/bin/pip install -r analytics/requirements-dev.txt",
+    "analytics:test": ".venv/bin/python -m pytest analytics",
     "analytics:static": ".venv/bin/python -m analytics.static_gtfs",
     "analytics:process": ".venv/bin/python -m analytics.process_day",
     "analytics:nightly": ".venv/bin/python -m analytics.nightly"

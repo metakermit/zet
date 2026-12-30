@@ -44,6 +44,16 @@ A real-time map application that displays the current positions of public transp
 - Vehicle positions are updated every 10 seconds
 - The map is centered on Zagreb with a zoom level suitable for viewing the entire city
 
+## Tests
+
+```bash
+npm test                 # Node: archive and feed decoding
+npm run analytics:setup  # once: creates .venv with the job and test dependencies
+npm run analytics:test   # Python: projection, stop crossings, time split
+```
+
+Neither suite needs the network, the ZET feed or a bucket. GitHub Actions runs both on every pull request and on `main`, with the Node version from `.nvmrc` and the Python version from `render.yaml`.
+
 ## Ingest worker (raw archive)
 
 `worker/ingest.js` polls the GTFS-RT feed every 10 s and archives each new snapshot as gzipped protobuf under `raw/YYYY/MM/DD/HH/YYYYMMDDTHHMMSSZ.pb.gz` (UTC fetch time). Byte-identical consecutive snapshots are skipped. If the archive is unreachable, snapshots are buffered in memory (up to ~1 h) and flushed when it recovers. A stats line is logged every minute, including the observed feed refresh interval.
