@@ -132,7 +132,7 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 
 - While recording is down, `/api/freshness` answers 503 and `zet-nightly` exits with status 1 because yesterday has no data. Both are expected.
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
-- Only 11, 14 and 15 December have lane and signal tags. The other processed days need reprocessing to get them.
+- On 30 December only 11, 14 and 15 December had lane and signal tags. The other processed days need reprocessing to get them; [#16](https://github.com/metakermit/zet/pull/16) makes the nightly job do that within its 28-day look-back.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
 
 ### Static feeds seen
