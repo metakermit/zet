@@ -14,10 +14,10 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import LOCAL_TZ
+from . import LOCAL_TZ, osm
 from . import store as stores
 from .process_day import print_summary, process_day
-from .static_gtfs import build, download
+from .static_gtfs import build, download, versions
 
 
 def main():
@@ -40,6 +40,14 @@ def main():
         build(download(), store)
     except Exception as e:  # noqa: BLE001
         print(f"warning: static GTFS update failed, using loaded versions: {e!r}", file=sys.stderr, flush=True)
+
+    # Lane separation and signals from OpenStreetMap, once per feed version. Optional too:
+    # an untagged feed is processed without them and tried again the next night.
+    try:
+        for feed in versions(store):
+            osm.ensure(store, feed["feed_version"])
+    except Exception as e:  # noqa: BLE001
+        print(f"warning: OpenStreetMap tagging failed: {e!r}", file=sys.stderr, flush=True)
 
     print_summary(process_day(store, date, args.min_samples))
     print(f"done in {time.monotonic() - started:.0f} s", flush=True)

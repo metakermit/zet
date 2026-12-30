@@ -1,6 +1,6 @@
 // Analytics dashboard: segments coloured by time lost, from data/derived/<day>/.
-// Per-segment hourly sums: h[hour] = [n, duration, dwell, stopped, running, lost, delayGrowth] (seconds).
-const N = 0, DUR = 1, DWELL = 2, STOPPED = 3, RUNNING = 4, LOST = 5, GROWTH = 6;
+// Per-segment hourly sums: h[hour] = [n, duration, dwell, stopped, running, lost, delayGrowth, dwellAtSignal] (seconds).
+const N = 0, DUR = 1, DWELL = 2, STOPPED = 3, RUNNING = 4, LOST = 5, GROWTH = 6, DWELL_SIGNAL = 7;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const SEQ = [1, 2, 3, 4, 5].map((i) => css(`--seq-${i}`));
 const MIN_N_PER_VEHICLE = 3;
@@ -49,6 +49,14 @@ function modeMatches(f) {
     const mode = $('mode').value;
     return mode === 'all' || (mode === 'tram') === f.properties.tram;
 }
+
+// Tags come from OpenStreetMap; days processed before tagging have none.
+const LANES = { separated: 'Separated', partial: 'Partly / painted lane', mixed: 'Mixed traffic', unknown: 'Unknown' };
+const lanesOf = (f) => f.properties.separation || 'unknown';
+const lanesMatch = (f) => $('lanes').value === 'all' || $('lanes').value === lanesOf(f);
+// Dwell with a signal just ahead: could be boarding or a queue at the light.
+const dwellAtSignal = (f) => Object.entries(f.properties.h)
+    .reduce((sum, [h, row]) => sum + (inHours(+h) ? row[DWELL_SIGNAL] || 0 : 0), 0);
 
 const fmtTime = (s) => (s < 120 ? fmtS(s) : fmtMin(s));
 const fmtKmh = (v) => `${Math.round(v)} km/h`;
@@ -102,6 +110,9 @@ function popupHtml(f, s) {
             <span><i class="swatch" style="background:var(--dwell)"></i>dwell ${pct(s[DWELL])}</span>
         </div>
         <div class="kv">
+            ${p.separation ? `<span>Lanes (OSM)</span><span>${LANES[p.separation]}${p.separation_checked ? ' ✓' : ''}</span>
+            <span>Signals (OSM)</span><span>${p.signals}</span>` : ''}
+            ${p.signal_at_stop ? `<span>Dwell at a signal</span><span>${fmtS(dwellAtSignal(f) / s[N])} per vehicle</span>` : ''}
             <span>Traversals</span><span>${s[N]}</span>
             <span>Mean time</span><span>${fmtS(s[DUR] / s[N])}</span>
             <span>Mean speed</span><span>${fmtKmh(speedKmh(f, s))}</span>
@@ -176,6 +187,34 @@ function renderTotals(rows) {
     const labels = { running: 'running', stopped: 'stopped away from stops', dwell: 'dwell at stops' };
     $('split-legend').innerHTML = SPLIT.map(([k, i]) =>
         `<span><i class="swatch" style="background:var(--${k})"></i>${labels[k]} ${(t[i] / 3600).toFixed(1)} h (${Math.round((100 * t[i]) / total)}%)</span>`).join('');
+}
+
+// Time lost per km driven, by lane separation. Ignores the lane filter, since it compares its options.
+function renderLanes() {
+    const rows = features.filter(modeMatches).map((f) => ({ f, s: sumHours(f) })).filter((r) => r.s[N] > 0);
+    if (!rows.some((r) => r.f.properties.separation)) {
+        $('lanes-table').innerHTML = '';
+        $('lanes-note').textContent = 'No OpenStreetMap lane data for this day yet.';
+        return;
+    }
+    const body = [];
+    for (const tram of [true, false]) {
+        for (const status of Object.keys(LANES)) {
+            const group = rows.filter((r) => r.f.properties.tram === tram && lanesOf(r.f) === status);
+            if (!group.length) continue;
+            const km = group.reduce((a, r) => a + (r.s[N] * r.f.properties.length_m) / 1000, 0);
+            const lost = group.reduce((a, r) => a + r.s[LOST], 0);
+            const signals = group.reduce((a, r) => a + r.s[N] * (r.f.properties.signals || 0), 0);
+            const perKm = (v) => (km ? v / km : 0);
+            body.push(`<tr><td>${tram ? '🚃' : '🚌'} ${LANES[status]}</td><td>${group.length}</td><td>${Math.round(km).toLocaleString('en')}</td>
+                <td>${fmtS(perKm(lost))}</td><td>${perKm(signals).toFixed(1)}</td></tr>`);
+        }
+    }
+    $('lanes-table').innerHTML = `<thead><tr><th>Lanes</th><th>Segments</th><th>km driven</th><th>Lost / km</th><th>Signals / km</th></tr></thead><tbody>${body.join('')}</tbody>`;
+    const dwell = rows.reduce((a, r) => a + r.s[DWELL], 0);
+    const atSignal = rows.reduce((a, r) => a + dwellAtSignal(r.f), 0);
+    $('lanes-note').innerHTML = `Lane and signal data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, matched automatically.
+        Up to ${fmtMin(atSignal)} of the ${fmtMin(dwell)} dwell is within 50 m of a signal ahead, so it may be queueing at the light. It isn't counted as lost.`;
 }
 
 function renderVehicles() {
@@ -270,7 +309,7 @@ function renderQuality() {
 }
 
 function render() {
-    const rows = features.filter(modeMatches).map((f) => {
+    const rows = features.filter((f) => modeMatches(f) && lanesMatch(f)).map((f) => {
         const s = sumHours(f);
         return { f, s, value: s[N] ? metric().value(f, s) : null };
     }).filter((r) => r.s[N] > 0);
@@ -278,6 +317,7 @@ function render() {
     renderMap(rows, b);
     renderTop(rows);
     renderTotals(rows);
+    renderLanes();
     renderRoutes();
 }
 
@@ -309,7 +349,7 @@ async function init() {
     }
     for (const d of days) $('day').add(new Option(d, d));
     $('day').onchange = () => loadDay($('day').value);
-    for (const id of ['from', 'to', 'mode', 'metric']) $(id).onchange = render;
+    for (const id of ['from', 'to', 'mode', 'lanes', 'metric']) $(id).onchange = render;
     await loadDay(days[0]);
 }
 
