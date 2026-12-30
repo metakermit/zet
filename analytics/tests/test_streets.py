@@ -92,9 +92,9 @@ def test_run_saves_one_map_and_reports_what_fits(store, monkeypatch):
     joints = {200: 101, 300: 202}  # connect the tram track's three ways
     elements = [{**e, "nodes": [joints.get(n, n) for n in e["nodes"]]} if "nodes" in e else e
                 for e in OSM["elements"] if e["id"] not in (5, 6)] + [way(5, [0, 2400], 498, highway="primary")]
-    monkeypatch.setattr(osm, "download", lambda bbox: downloads.append(bbox) or {**OSM, "elements": elements})
+    monkeypatch.setattr(osm, "download", lambda bbox: downloads.append(bbox) or {**OSM, "elements": elements, "bbox": bbox})
     streets.run(store, ["test"])
-    date, = streets.saved_maps(store)
+    date, = osm.saved_maps(store)
     r = json.loads(store.get(f"streets/{date}/match-test.json"))
     assert r["tram"]["fits"] == 1 and r["tram"]["shapes_fitting_95"] == 1
     assert r["bus"]["fits"] == pytest.approx(0.8, abs=0.02)

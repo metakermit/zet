@@ -214,3 +214,69 @@ def test_overrides(store, tmp_path):
     csv.write_text("segment_id,status,note\nT0>T1,seperated,typo\n")
     with pytest.raises(ValueError):
         osm.load_tags(store, "test", csv)
+
+
+# --- Getting the map ---------------------------------------------------------
+
+BBOX = (*lonlat(-200, -200)[::-1], *lonlat(3200, 700)[::-1])
+
+
+@pytest.fixture
+def extract(tmp_path):
+    """The made-up map as an .osm.pbf file, plus things that must be left out."""
+    import osmium
+
+    path = tmp_path / "extract.osm.pbf"
+    ways = [e for e in OSM["elements"] if e["type"] == "way"]
+    ways += [way(7, [9000, 9500], 0, highway="primary"), way(8, [0, 100], 40, highway="service", service="driveway"),
+             way(9, [0, 100], 50, railway="rail")]
+    at, tagged = {}, {e["id"]: e["tags"] for e in OSM["elements"] if e["type"] == "node"}
+    for w in ways:
+        at.update(zip(w["nodes"], ((g["lon"], g["lat"]) for g in w["geometry"])))
+    at.update({e["id"]: (e["lon"], e["lat"]) for e in OSM["elements"] if e["type"] == "node"})
+    with osmium.SimpleWriter(str(path)) as w:
+        for i in sorted(at):
+            w.add_node(osmium.osm.mutable.Node(id=i, location=at[i], tags=tagged.get(i, {})))
+        for x in sorted(ways, key=lambda x: x["id"]):
+            w.add_way(osmium.osm.mutable.Way(id=x["id"], nodes=x["nodes"], tags=x["tags"]))
+    return path
+
+
+def test_extract_gives_what_overpass_would(extract):
+    got = {(e["type"], e["id"]): e for e in osm.read_extract(str(extract), BBOX)["elements"]}
+    assert set(got) == {(e["type"], e["id"]) for e in OSM["elements"]}
+    for e in OSM["elements"]:
+        g = got[e["type"], e["id"]]
+        assert g["tags"] == e["tags"] and g.get("nodes") == e.get("nodes")
+        for a, b in zip(g.get("geometry", [g]), e.get("geometry", [e])):
+            assert (a["lat"], a["lon"]) == (pytest.approx(b["lat"], abs=1e-6), pytest.approx(b["lon"], abs=1e-6))
+
+
+def test_downloaded_extract(extract):
+    assert len(osm.from_extract(BBOX, extract.as_uri())["elements"]) == len(OSM["elements"])
+
+
+def test_falls_back_and_says_what_failed(monkeypatch, capsys):
+    def refused(bbox):
+        raise OSError(101, "Network is unreachable")
+
+    monkeypatch.setattr(osm.time, "sleep", lambda s: None)
+    monkeypatch.setattr(osm.socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (ip, 443)) for ip in ("192.0.2.1", "2001:db8::1")])
+    monkeypatch.setattr(osm.socket, "create_connection", lambda addr, timeout: refused(None))
+    monkeypatch.setattr(osm, "SOURCES", (("https://a.example/x", refused), ("https://b.example/y", lambda bbox: OSM)))
+    assert osm.download(BBOX)["source"] == "https://b.example/y"
+    err = capsys.readouterr().err
+    assert "192.0.2.1 OSError(101" in err and "2001:db8::1 OSError(101" in err
+    monkeypatch.setattr(osm, "SOURCES", (("https://a.example/x", refused),))
+    with pytest.raises(SystemExit):
+        osm.download(BBOX)
+
+
+def test_tagging_downloads_the_map_once_for_all_feeds(store, monkeypatch):
+    calls = []
+    monkeypatch.setattr(osm, "download", lambda bbox: calls.append(bbox) or {**OSM, "bbox": list(bbox)})
+    monkeypatch.setattr(osm.stores, "from_env", lambda: store)
+    for args, downloads in (([], 1), ([], 1), (["--force"], 1), (["--new-map"], 2)):
+        monkeypatch.setattr("sys.argv", ["osm", *args])
+        osm.main()
+        assert len(calls) == downloads and store.exists("gtfs/test/osm_tags.json")

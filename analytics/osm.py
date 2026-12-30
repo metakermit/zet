@@ -1,11 +1,14 @@
 """Tag stop-to-stop segments with lane separation and traffic signals from OpenStreetMap.
 
-    python -m analytics.osm [--version FEED] [--osm-json PATH] [--force]
+    python -m analytics.osm [--version FEED] [--osm-json PATH] [--new-map] [--force]
 
 Writes to gtfs/<feed_version>/ in the store, next to the static tables:
   segment_tags.parquet   separation status, the length shares behind it, signal count
   shape_signals.parquet  distance of each signalised junction or crossing along each shape
   osm_tags.json          when and from what the tags were made (written last)
+
+The map is downloaded once and saved as streets/<map_date>/osm.json.gz, which analytics.streets
+uses too.
 
 Every SAMPLE_STEP_M along a segment, the way the vehicle runs on is classed as
   separated  own track or road that cars can't use
@@ -19,11 +22,15 @@ Data (c) OpenStreetMap contributors, ODbL.
 """
 
 import argparse
+import gzip
+import http.client
 import json
 import re
+import shutil
+import socket
 import sys
+import tempfile
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from collections import defaultdict
@@ -37,7 +44,6 @@ import shapely
 from . import store as stores
 from .geo import dense_shape, to_metric
 
-OVERPASS_URL = "https://overpass-api.de/api/interpreter"
 USER_AGENT = "gtfs-segment-tagger/1.0"
 OVERRIDES = Path(__file__).with_name("separation_overrides.csv")
 STATUSES = ("separated", "partial", "mixed", "unknown")
@@ -358,13 +364,31 @@ def load_tags(store, version, overrides=OVERRIDES):
     return tags, {s: np.sort(g.to_numpy()) for s, g in signals.groupby("shape_id")["dist_m"]}, meta
 
 
+# --- The map -----------------------------------------------------------------
+#
+# One copy of the map is saved in the store and used for everything, so lane tags and street
+# matching agree, later edits don't shift anything, and one download has to succeed only once.
+# The main source is Geofabrik's daily extract, which is made for downloading; a public Overpass
+# server is the fallback. overpass-api.de is not used: it can't be reached from Render (its operator has blocked cloud hosts).
+
+EXTRACT_URL = "https://download.geofabrik.de/europe/croatia/croatia-latest.osm.pbf"  # ~200 MB
+OVERPASS_URL = "https://overpass.private.coffee/api/interpreter"  # open to any project
+SKIPPED_SERVICE = {"parking_aisle", "driveway"}
+MAP_MARGIN_DEG = 0.03     # save about 2-3 km more map than today's lines need, for new ones
+
+
+def wanted_way(tags):
+    return tags.get("railway") == "tram" or (tags.get("highway") in CAR_ROADS | CAR_FREE
+                                             and tags.get("service") not in SKIPPED_SERVICE)
+
+
 def query(bbox):
     south, west, north, east = bbox
     roads = "|".join(sorted(CAR_ROADS | CAR_FREE))
     return f"""[out:json][timeout:180][bbox:{south:.4f},{west:.4f},{north:.4f},{east:.4f}];
 (
   way[railway=tram];
-  way[highway~"^({roads})$"][service!~"^(parking_aisle|driveway)$"];
+  way[highway~"^({roads})$"][service!~"^({"|".join(sorted(SKIPPED_SERVICE))})$"];
   node[highway=traffic_signals];
   node[crossing=traffic_signals];
   node["crossing:signals"=yes];
@@ -372,26 +396,112 @@ def query(bbox):
 out body geom;"""
 
 
-def download(bbox, url=OVERPASS_URL, attempts=3):
+def read_extract(path, bbox):
+    """The ways and signals within bbox from an .osm.pbf file, in the form Overpass returns them."""
+    import osmium
+
+    south, west, north, east = bbox
+    inside = lambda lat, lon: south <= lat <= north and west <= lon <= east
+    elements = []
+    # All node positions are held in memory (16 bytes each); only tagged objects reach the loop.
+    objects = osmium.FileProcessor(path, osmium.osm.NODE | osmium.osm.WAY).with_locations("sparse_mem_array")
+    for o in objects.with_filter(osmium.filter.KeyFilter("highway", "railway", "crossing", "crossing:signals")):
+        tags = {t.k: t.v for t in o.tags}
+        if o.is_node():
+            if is_signal(tags) and inside(o.lat, o.lon):
+                elements.append({"type": "node", "id": o.id, "lat": round(o.lat, 7), "lon": round(o.lon, 7), "tags": tags})
+        elif wanted_way(tags):
+            nodes = [(n.ref, n.lat, n.lon) for n in o.nodes if n.location.valid()]
+            if any(inside(lat, lon) for _, lat, lon in nodes):
+                elements.append({"type": "way", "id": o.id, "nodes": [n[0] for n in nodes], "tags": tags,
+                                 "geometry": [{"lat": round(lat, 7), "lon": round(lon, 7)} for _, lat, lon in nodes]})
+    with osmium.io.Reader(path, osmium.osm.NOTHING) as reader:
+        timestamp = reader.header().get("osmosis_replication_timestamp") or None
+    return {"osm3s": {"timestamp_osm_base": timestamp}, "elements": elements}
+
+
+def from_extract(bbox, url=EXTRACT_URL):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "extract.osm.pbf"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": USER_AGENT}), timeout=60) as r:
+            expected = r.headers.get("Content-Length")
+            with path.open("wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+        if expected and path.stat().st_size != int(expected):
+            raise ValueError(f"got {path.stat().st_size} of {expected} bytes")
+        return read_extract(str(path), bbox)
+
+
+def from_overpass(bbox, url=OVERPASS_URL):
     req = urllib.request.Request(url, data=urllib.parse.urlencode({"data": query(bbox)}).encode(),
                                  headers={"User-Agent": USER_AGENT})
-    for attempt in range(1, attempts + 1):
+    with urllib.request.urlopen(req, timeout=240) as r:
+        return json.load(r)
+
+
+SOURCES = ((EXTRACT_URL, from_extract), (OVERPASS_URL, from_overpass))
+
+
+def connection_report(url):
+    """What happens when connecting to each address of the URL's host. Python itself only reports the first one's error."""
+    host = urllib.parse.urlsplit(url).hostname
+    try:
+        found = sorted({info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)})
+    except OSError as e:
+        return f"{host} doesn't resolve: {e}"
+    results = []
+    for address in found:
         try:
-            print(f"downloading OpenStreetMap data from {url}", flush=True)
-            with urllib.request.urlopen(req, timeout=240) as r:
-                return check(json.load(r))
-        except (OSError, ValueError) as e:  # busy servers answer 429 or 504
-            if attempt == attempts:
-                raise
-            print(f"  attempt {attempt} failed: {e!r}", file=sys.stderr, flush=True)
-            time.sleep(30 * attempt)
+            socket.create_connection((address, 443), timeout=5).close()
+            results.append(f"{address} connects")
+        except OSError as e:
+            results.append(f"{address} {e!r}")
+    return f"{host}: {', '.join(results)}"
+
+
+def download(bbox, attempts=2):
+    """Map data for bbox from the first source that delivers it."""
+    for url, fetch in SOURCES:
+        for attempt in range(1, attempts + 1):
+            try:
+                print(f"downloading OpenStreetMap data from {url}", flush=True)
+                return {**check(fetch(bbox)), "source": url, "bbox": list(bbox)}
+            except (OSError, ValueError, RuntimeError, http.client.HTTPException) as e:  # RuntimeError: a damaged extract
+                print(f"  attempt {attempt} failed: {e!r}\n  {connection_report(url)}", file=sys.stderr, flush=True)
+                if attempt < attempts:
+                    time.sleep(30)
+    raise SystemExit("no source of OpenStreetMap data could be reached")
 
 
 def check(osm):
     # Overpass reports a query that ran out of time or memory in a remark, with status 200 and partial data.
-    if "error" in osm.get("remark", "") or not osm.get("elements"):
-        raise ValueError(f"incomplete OpenStreetMap data: {osm.get('remark', 'no elements')}")
+    if "error" in osm.get("remark", "") or not any(e["type"] == "way" for e in osm.get("elements", [])):
+        raise ValueError(f"incomplete OpenStreetMap data: {osm.get('remark', 'no ways')}")
     return osm
+
+
+def saved_maps(store):
+    """Dates of the saved maps, oldest first."""
+    return sorted(m[1] for k in store.list("streets/") if (m := re.fullmatch(r"streets/(\d{4}-\d\d-\d\d)/osm\.json\.gz", k)))
+
+
+def current_map(store, versions, new=False):
+    """(date, data) of the newest saved map; downloads and saves one the first time, or when new is set."""
+    boxes = np.array([feed_bbox(store, v) for v in versions])
+    south, west = (float(v) for v in boxes[:, :2].min(axis=0))
+    north, east = (float(v) for v in boxes[:, 2:].max(axis=0))
+    maps = saved_maps(store)
+    if maps and not new:
+        data = json.loads(gzip.decompress(store.get(f"streets/{maps[-1]}/osm.json.gz")))
+        s, w, n, e = data["bbox"]
+        if south < s or west < w or north > n or east > e:
+            print(f"warning: ZET lines run outside the map saved on {maps[-1]}; --new-map saves a larger one", file=sys.stderr, flush=True)
+        return maps[-1], data
+    m = MAP_MARGIN_DEG
+    data = download((south - m, west - m, north + m, east + m))
+    date = f"{datetime.now(timezone.utc):%Y-%m-%d}"
+    store.put(f"streets/{date}/osm.json.gz", gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6))
+    return date, data
 
 
 def feed_bbox(store, version):
@@ -402,11 +512,9 @@ def feed_bbox(store, version):
     return south, west, north, east
 
 
-def ensure(store, version, osm=None, force=False):
-    """Tag a feed version unless it already has tags."""
-    if store.exists(f"gtfs/{version}/osm_tags.json") and not force:
-        return
-    tag_feed(store, version, check(osm) if osm else download(feed_bbox(store, version)))
+def ensure(store, version, osm):
+    """Tag a feed version from map data in the form Overpass returns it."""
+    tag_feed(store, version, check(osm))
 
 
 def main():
@@ -414,14 +522,20 @@ def main():
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", help="static feed version (default: all loaded)")
-    ap.add_argument("--osm-json", help="use a saved Overpass response instead of downloading")
-    ap.add_argument("--force", action="store_true", help="tag again, for example to pick up OpenStreetMap edits")
+    ap.add_argument("--osm-json", help="use this Overpass response instead of the saved map")
+    ap.add_argument("--new-map", action="store_true", help="save a fresh copy of the map and tag again from it")
+    ap.add_argument("--force", action="store_true", help="tag again feeds that already have tags")
     args = ap.parse_args()
     store = stores.from_env()
     print(f"store: {store.description}")
-    osm = json.loads(Path(args.osm_json).read_text()) if args.osm_json else None
-    for version in [args.version] if args.version else [m["feed_version"] for m in versions(store)]:
-        ensure(store, version, osm, args.force)
+    loaded = [m["feed_version"] for m in versions(store)]
+    wanted = [v for v in ([args.version] if args.version else loaded)
+              if args.force or args.new_map or not store.exists(f"gtfs/{v}/osm_tags.json")]
+    if not wanted:
+        return
+    osm = json.loads(Path(args.osm_json).read_text()) if args.osm_json else current_map(store, loaded, args.new_map)[1]
+    for version in wanted:
+        ensure(store, version, osm)
 
 
 if __name__ == "__main__":

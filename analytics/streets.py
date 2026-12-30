@@ -1,6 +1,6 @@
 """Match every ZET route shape to the streets and tram tracks of OpenStreetMap.
 
-    python -m analytics.streets [--version FEED] [--new-map] [--force]
+    python -m analytics.streets [--version FEED] [--force]
 
 ZET draws the same street a little differently for different lines. Matching each
 shape to one saved copy of the OpenStreetMap network tells which lines share a
@@ -8,7 +8,7 @@ street, the first step to fixed street pieces that combine them (see PLAN.md).
 Nothing else reads these files yet; they are for judging how well the match works.
 
 Writes to streets/<map_date>/ in the store:
-  osm.json.gz            the saved map: the newest one is used until --new-map saves another
+  osm.json.gz            the saved map (see analytics.osm, whose --new-map replaces it)
   match-<feed>.parquet   per shape, every SAMPLE_STEP_M: the way, direction and offset matched
   misses-<feed>.geojson  the stretches that don't fit, with the lines that use them
   match-<feed>.json      how much fits, per mode and per line (written last)
@@ -21,10 +21,8 @@ Data (c) OpenStreetMap contributors, ODbL.
 """
 
 import argparse
-import gzip
 import heapq
 import json
-import re
 import sys
 import time
 from collections import defaultdict
@@ -51,7 +49,6 @@ MAX_DETOUR_M = 80.0       # a longer difference means the two samples aren't con
 NETWORK_REACH_M = 300.0   # how far to search the network between two samples
 AGAINST_COST = 6.0        # cost of driving against a one-way street or on the left-hand track
 TWIN_TRACK_M = (2.0, 8.0) # the track of the other direction lies this far to the side
-BBOX_MARGIN_DEG = 0.03    # save about 2-3 km more map than today's lines need, for new ones
 MIN_MISS_SAMPLES = 2      # report misses from this many samples in a row
 CELL_M = 20.0             # shapes in one cell heading the same way should be on the same street
 SAME_STREET_M = 6.0
@@ -324,26 +321,6 @@ def feed_shapes(store, version):
     return shapes[shapes["shape_id"].isin(modes)], modes, g.size().to_dict(), {s: sorted(set(v)) for s, v in g["line"]}
 
 
-# --- The saved map -------------------------------------------------------------
-
-def saved_maps(store):
-    return sorted(m[1] for k in store.list("streets/") if (m := re.fullmatch(r"streets/(\d{4}-\d\d-\d\d)/osm\.json\.gz", k)))
-
-
-def current_map(store, versions, new=False):
-    """(date, parsed OpenStreetMap data) of the saved map, downloading it the first time or when new is set."""
-    maps = saved_maps(store)
-    if maps and not new:
-        return maps[-1], json.loads(gzip.decompress(store.get(f"streets/{maps[-1]}/osm.json.gz")))
-    boxes = np.array([osm.feed_bbox(store, v) for v in versions])
-    south, west = boxes[:, :2].min(axis=0) - BBOX_MARGIN_DEG
-    north, east = boxes[:, 2:].max(axis=0) + BBOX_MARGIN_DEG
-    data = osm.download((south, west, north, east))
-    date = f"{datetime.now(timezone.utc):%Y-%m-%d}"
-    store.put(f"streets/{date}/osm.json.gz", gzip.compress(json.dumps(data, separators=(",", ":")).encode(), 6))
-    return date, data
-
-
 def pieces_of(shapes):
     """The distinct straight pieces of all shapes, to find the ways near any of them."""
     pairs = []
@@ -353,15 +330,15 @@ def pieces_of(shapes):
     return shapely.linestrings(np.unique(np.vstack(pairs), axis=0).reshape(-1, 2, 2))
 
 
-def run(store, versions, new_map=False, force=False):
+def run(store, versions, force=False):
     """Match the feeds that aren't yet matched to the current map."""
-    maps = saved_maps(store)
-    if maps and not new_map and not force:
+    maps = osm.saved_maps(store)
+    if maps and not force:
         versions = [v for v in versions if not store.exists(f"streets/{maps[-1]}/match-{v}.json")]
     if not versions:
         print("every feed is matched to the saved map", flush=True)
         return
-    date, data = current_map(store, versions, new_map)
+    date, data = osm.current_map(store, versions)
     feeds = {v: feed_shapes(store, v) for v in versions}
     near = shapely.STRtree(pieces_of(pd.concat([f[0] for f in feeds.values()])))
     ways = osm.Ways(data["elements"], near)
@@ -390,12 +367,11 @@ def main():
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--version", help="static feed version (default: all loaded)")
-    ap.add_argument("--new-map", action="store_true", help="save and use a fresh copy of the map")
     ap.add_argument("--force", action="store_true", help="match again feeds that are already matched")
     args = ap.parse_args()
     store = stores.from_env()
     print(f"store: {store.description}")
-    run(store, [args.version] if args.version else [m["feed_version"] for m in versions(store)], args.new_map, args.force)
+    run(store, [args.version] if args.version else [m["feed_version"] for m in versions(store)], args.force)
 
 
 if __name__ == "__main__":
