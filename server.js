@@ -4,6 +4,7 @@ import { dirname, join } from 'path';
 import os from 'os';
 import ZagrebGTFSClient from './src/index.js';
 import { createArchive, isNotFound } from './src/archive.js';
+import { createCachedLoader, createRouteTypes, dropStale, vehicleType } from './src/vehicles.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -13,102 +14,26 @@ const port = process.env.PORT || 3000;
 
 // Initialize GTFS client
 const client = new ZagrebGTFSClient();
+await client.initialize();
 
-// Global error handler
-app.use((err, req, res, next) => {
-    // Detailed error logging for debugging
-    console.error('Unhandled error:', {
-        message: err.message,
-        stack: err.stack,
-        url: req.url,
-        method: req.method,
-        body: req.body,
-        query: req.query
-    });
-    
-    res.status(500).json({ 
-        error: 'Internal server error',
-        message: process.env.NODE_ENV === 'development' ? err.message : undefined,
-        // Include stack trace in development
-        stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
-    });
-});
-
-// Render health check; registered before the init middleware so it never touches the feed.
+// Render health check; never touches the feed.
 app.get('/healthz', (req, res) => res.send('ok'));
-
-// Initialize client before handling requests
-let clientInitialized = false;
-app.use(async (req, res, next) => {
-    if (!clientInitialized) {
-        try {
-            // Breakpoint opportunity: Client initialization
-            await client.initialize();
-            clientInitialized = true;
-        } catch (error) {
-            console.error('Failed to initialize GTFS client:', {
-                message: error.message,
-                stack: error.stack
-            });
-            return res.status(500).json({ 
-                error: 'Service initialization failed',
-                message: process.env.NODE_ENV === 'development' ? error.message : undefined,
-                stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
-            });
-        }
-    }
-    next();
-});
 
 // Serve static files from the public directory
 app.use(express.static(join(__dirname, 'public')));
 
-// Cache configuration
-const CACHE_TTL_MS = parseInt(process.env.CACHE_TTL_MS || '10000', 10); // Default 10 seconds
-let vehicleCache = {
-    data: null,
-    timestamp: null
-};
+// Visitors share one feed request per CACHE_TTL_MS; if it fails they get the last positions.
+const CACHE_TTL_MS = parseInt(process.env.CACHE_TTL_MS || '10000', 10);
+const getVehicles = createCachedLoader(() => client.getVehiclePositions(), CACHE_TTL_MS);
 
-// API endpoint for vehicle positions
 app.get('/api/vehicles', async (req, res) => {
     try {
-        const now = Date.now();
-        
-        // Check if cache is still valid
-        if (vehicleCache.data && vehicleCache.timestamp && (now - vehicleCache.timestamp) < CACHE_TTL_MS) {
-            // Return cached data
-            return res.json(vehicleCache.data);
-        }
-        
-        // Breakpoint opportunity: Before fetching positions
-        const positions = await client.getVehiclePositions();
-        
-        // Update cache
-        vehicleCache = {
-            data: positions,
-            timestamp: now
-        };
-        
-        res.json(positions);
+        const vehicles = dropStale(await getVehicles());
+        const types = routeTypes.current();
+        res.json(vehicles.map((v) => ({ ...v, type: vehicleType(v.trip.routeId, types) })));
     } catch (error) {
-        // Breakpoint opportunity: Error handling
-        console.error('Error fetching vehicle positions:', {
-            message: error.message,
-            stack: error.stack
-        });
-        
-        // If we have cached data, return it even if it's stale (better than nothing)
-        if (vehicleCache.data) {
-            console.log('Returning stale cache due to error');
-            return res.json(vehicleCache.data);
-        }
-        
-        res.status(500).json({ 
-            error: 'Failed to fetch vehicle positions',
-            message: process.env.NODE_ENV === 'development' ? error.message : undefined,
-            stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
-        });
+        // The client has already logged the cause.
+        res.status(502).json({ error: 'Failed to fetch vehicle positions' });
     }
 });
 
@@ -120,6 +45,9 @@ const analyticsMisconfigured = process.env.RENDER && !process.env.ARCHIVE_S3_BUC
 console.log(`analytics storage: ${archive.description}`);
 if (analyticsMisconfigured) console.error('ERROR ARCHIVE_S3_* not set on this service: /analytics has no data');
 const ANALYTICS_TTL_MS = parseInt(process.env.ANALYTICS_CACHE_TTL_MS || '600000', 10);
+// Load once at startup so that the first visitor already gets real vehicle types.
+const routeTypes = createRouteTypes(archive, ANALYTICS_TTL_MS);
+routeTypes.current();
 const ANALYTICS_MAX_ENTRIES = 40;
 const analyticsCache = new Map(); // key -> { at, value }; Map order doubles as LRU order
 
@@ -179,6 +107,14 @@ app.get('*', (req, res) => {
     res.sendFile(join(__dirname, 'public', 'index.html'));
 });
 
+// Express only uses error handlers registered after the routes.
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status || 500; // e.g. 400 for a malformed URL
+    if (status >= 500) console.error(`${req.method} ${req.url} failed:`, err);
+    res.status(status).json({ error: status >= 500 ? 'Internal server error' : 'Bad request' });
+});
+
 // Function to get local network IP address
 function getLocalIP() {
     const interfaces = os.networkInterfaces();
@@ -192,7 +128,8 @@ function getLocalIP() {
     return 'localhost';
 }
 
-app.listen(port, '0.0.0.0', () => {
+const server = app.listen(port, '0.0.0.0', () => {
+    const { port } = server.address();
     console.log(`Server running at http://localhost:${port}`);
     if (process.env.NODE_ENV !== 'production') {
         const localIP = getLocalIP();

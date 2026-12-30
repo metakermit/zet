@@ -45,13 +45,16 @@ def build(zip_bytes, store, force=False):
     feed_info = _read(z, "feed_info.txt").iloc[0]
     version = feed_info["feed_version"]
     out = f"gtfs/{version}"
+    routes = _read(z, "routes.txt")[["route_id", "route_short_name", "route_long_name", "route_type"]]
+    routes["route_type"] = routes["route_type"].astype(int)
+    # For the live map: the newest feed's vehicle types in one small file. Written even
+    # when this version is already loaded, so feeds loaded before this file existed get it too.
+    route_types = {r: int(t) for r, t in zip(routes["route_id"], routes["route_type"])}
+    store.put("gtfs/route_types.json", json.dumps({"feed_version": version, "route_types": route_types}).encode())
     if store.exists(f"{out}/feed.json") and not force:
         print(f"feed {version} already loaded")
         return version
     store.put(f"{out}/source.zip", zip_bytes)
-
-    routes = _read(z, "routes.txt")[["route_id", "route_short_name", "route_long_name", "route_type"]]
-    routes["route_type"] = routes["route_type"].astype(int)
 
     stops = _read(z, "stops.txt")[["stop_id", "stop_name", "stop_lat", "stop_lon", "parent_station"]]
     stops["stop_lat"] = stops["stop_lat"].astype(float)
