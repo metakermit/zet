@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 
 from . import LOCAL_TZ, METHOD_VERSION, osm
 from . import store as stores
+from .day_types import day_type as day_type_of
 from .geo import dense_shape, to_metric
 from .pings import read_pings
 from .static_gtfs import version_for
@@ -360,7 +361,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
                     excess_running_s=("excess_running_s", "sum"), delay_growth_s=("delay_growth_s", "sum"),
                     dwell_signal_s=("dwell_signal_s", "sum"), signal_at_stop=("signal_at_stop", "max"),
                     median_duration_s=("duration_s", "median"))
-    day_type = {5: "saturday", 6: "sunday"}.get(datetime.strptime(service_date, "%Y%m%d").weekday(), "weekday")
+    day_type = day_type_of(datetime.strptime(service_date, "%Y%m%d").date())
     bins = good.groupby(["segment_id", "bin15"]).agg(**agg_cols).reset_index()
     bins["day_type"] = day_type
     bins["method_version"] = METHOD_VERSION
@@ -427,6 +428,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     sched_total = trav["scheduled_s"].sum()
     summary = {
         "service_date": service_date,
+        "day_type": day_type,
         "method_version": METHOD_VERSION,
         "static_feed_version": static.version,
         "processed_at": datetime.now(ZoneInfo("UTC")).isoformat(),

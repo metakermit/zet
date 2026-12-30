@@ -4,6 +4,8 @@ import { dirname, join } from 'path';
 import os from 'os';
 import ZagrebGTFSClient from './src/index.js';
 import { createArchive, isNotFound } from './src/archive.js';
+import { loadRange, MAX_RANGE_DAYS } from './src/analytics-range.js';
+import { DAY_TYPES, isDate } from './src/day-types.js';
 import { checkFreshness } from './src/freshness.js';
 import { createCachedLoader, createRouteTypes, dropStale, vehicleType } from './src/vehicles.js';
 
@@ -49,7 +51,7 @@ const ANALYTICS_TTL_MS = parseInt(process.env.ANALYTICS_CACHE_TTL_MS || '600000'
 // Load once at startup so that the first visitor already gets real vehicle types.
 const routeTypes = createRouteTypes(archive, ANALYTICS_TTL_MS);
 routeTypes.current();
-const ANALYTICS_MAX_ENTRIES = 40;
+const ANALYTICS_MAX_ENTRIES = 16; // a few MB each
 const analyticsCache = new Map(); // key -> { at, value }; Map order doubles as LRU order
 
 async function cached(key, load) {
@@ -65,22 +67,60 @@ async function cached(key, load) {
     return value;
 }
 
+// Processed days, newest first. A day is listed once its summary exists; the job writes it last.
+const processedDays = () => cached('days', async () => {
+    const keys = await archive.list('derived/');
+    return keys
+        .map((k) => k.match(/^derived\/(\d{4}-\d{2}-\d{2})\/summary\.json$/)?.[1])
+        .filter(Boolean)
+        .sort()
+        .reverse();
+});
+
 app.get('/api/analytics/days', async (req, res) => {
     if (analyticsMisconfigured) return res.status(503).json({ error: 'analytics storage not configured' });
     try {
-        const days = await cached('days', async () => {
-            // A day is listed once its summary exists; the job writes it last.
-            const keys = await archive.list('derived/');
-            return keys
-                .map((k) => k.match(/^derived\/(\d{4}-\d{2}-\d{2})\/summary\.json$/)?.[1])
-                .filter(Boolean)
-                .sort()
-                .reverse();
-        });
+        const days = await processedDays();
         res.set('Cache-Control', 'public, max-age=300').json(days);
     } catch (error) {
         // Listing an existing bucket never 404s, so any error here is configuration or an outage, not "no days".
         console.error('analytics days failed:', error.message);
+        res.status(502).json({ error: 'analytics storage unavailable' });
+    }
+});
+
+// Ranges are combined one at a time, to bound memory; identical requests share one load.
+const rangesLoading = new Map();
+let rangeQueue = Promise.resolve();
+
+function rangeBody(from, to, types) {
+    const key = `range/${from}/${to}/${types.join(',')}`;
+    if (!rangesLoading.has(key)) {
+        const load = rangeQueue.then(() => cached(key, async () => JSON.stringify(await loadRange({
+            from, to, types,
+            available: await processedDays(),
+            getJson: async (k) => JSON.parse(await archive.get(k)),
+        }))));
+        rangeQueue = load.catch(() => {});
+        rangesLoading.set(key, load.finally(() => rangesLoading.delete(key)));
+    }
+    return rangesLoading.get(key);
+}
+
+// Several days combined: ?from=YYYY-MM-DD&to=YYYY-MM-DD[&types=weekday,saturday,sunday,holiday]
+app.get('/api/analytics/range', async (req, res) => {
+    if (analyticsMisconfigured) return res.status(503).json({ error: 'analytics storage not configured' });
+    const { from, to } = req.query;
+    const asked = String(req.query.types ?? DAY_TYPES.join(',')).split(',');
+    const types = DAY_TYPES.filter((t) => asked.includes(t)); // canonical order, so the cache key is too
+    if (!isDate(String(from)) || !isDate(String(to)) || from > to) return res.status(400).json({ error: 'from and to must be dates, from first' });
+    if (types.length !== asked.length) return res.status(400).json({ error: `types must be from ${DAY_TYPES.join(', ')}` });
+    if ((Date.parse(to) - Date.parse(from)) / 86400000 >= MAX_RANGE_DAYS) return res.status(400).json({ error: `at most ${MAX_RANGE_DAYS} days` });
+    try {
+        const body = await rangeBody(from, to, types);
+        res.set('Cache-Control', 'public, max-age=300').type('json').send(body);
+    } catch (error) {
+        console.error(`analytics range ${from}..${to} failed:`, error.message);
         res.status(502).json({ error: 'analytics storage unavailable' });
     }
 });

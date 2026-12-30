@@ -109,7 +109,7 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 
 ## Proof of concept status (2026-10-28)
 
-Phases 2–4 run locally end to end on files (`analytics/`, `/analytics`), without Postgres: versioned static loads, stop-to-stop segments, projection, traversals, dwell/stopped/running split, free-flow baseline, punctuality, headway CV, aggregates and a Leaflet dashboard. Not done yet: Postgres + PostGIS tables, fixed-length street segments, reading the archive from R2/B2, the 15-min × day-type view in the dashboard (bins are computed).
+Phases 2–4 run locally end to end on files (`analytics/`, `/analytics`), without Postgres: versioned static loads, stop-to-stop segments, projection, traversals, dwell/stopped/running split, free-flow baseline, punctuality, headway CV, aggregates and a Leaflet dashboard. Not done yet: Postgres + PostGIS tables, fixed-length street segments, reading the archive from R2/B2, 15-min resolution in the dashboard (it has date ranges and day types by hour; bins are computed).
 
 OSM separation and signal tags were added on 2026-12-30 (`analytics/osm.py`), with a measurement of dwell near signals. Still to do: check the tags against known streets, and decide from the measured dwell near signals whether the time split should change (that needs a new `METHOD_VERSION`).
 

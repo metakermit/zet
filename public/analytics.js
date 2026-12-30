@@ -1,4 +1,5 @@
-// Analytics dashboard: segments coloured by time lost, from data/derived/<day>/.
+// Analytics dashboard: segments coloured by time lost, over one or more days (/api/analytics/range).
+// Sums cover all included days; dividing by dayCount gives the per-day figures shown.
 // Per-segment hourly sums: h[hour] = [n, duration, dwell, stopped, running, lost, delayGrowth, dwellAtSignal] (seconds).
 const N = 0, DUR = 1, DWELL = 2, STOPPED = 3, RUNNING = 4, LOST = 5, GROWTH = 6, DWELL_SIGNAL = 7;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -18,10 +19,13 @@ legend.onAdd = () => L.DomUtil.create('div', 'legend');
 legend.addTo(map);
 
 let summary = null;
+let range = null;
+let dayCount = 1;
 let features = [];
 let lines = new Map();
 
 const fmtMin = (s) => (s >= 3600 ? `${(s / 3600).toFixed(1)} h` : `${Math.round(s / 60)} min`);
+const fmtNum = (v) => v.toLocaleString('en', { maximumFractionDigits: v < 10 ? 1 : 0 });
 const fmtS = (s) => `${Math.round(s)} s`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -58,6 +62,7 @@ const lanesMatch = (f) => $('lanes').value === 'all' || $('lanes').value === lan
 const dwellAtSignal = (f) => Object.entries(f.properties.h)
     .reduce((sum, [h, row]) => sum + (inHours(+h) ? row[DWELL_SIGNAL] || 0 : 0), 0);
 
+const perDay = () => (dayCount > 1 ? ' per day' : '');
 const fmtTime = (s) => (s < 120 ? fmtS(s) : fmtMin(s));
 const fmtKmh = (v) => `${Math.round(v)} km/h`;
 
@@ -66,7 +71,7 @@ const speedKmh = (f, s) => (s[DUR] ? (3.6 * f.properties.length_m * s[N]) / s[DU
 
 // lowIsBad metrics get the scale flipped: breaks come from the slow tail and the darkest colour means slowest.
 const METRICS = {
-    total: { title: 'Time lost (sum)', value: (f, s) => s[LOST], fmt: fmtTime },
+    total: { get title() { return `Time lost${perDay()}`; }, value: (f, s) => s[LOST] / dayCount, fmt: fmtTime },
     per: { title: 'Lost per vehicle', value: (f, s) => (s[N] >= MIN_N_PER_VEHICLE ? s[LOST] / s[N] : null), fmt: fmtTime },
     speed: { title: 'Mean speed', value: (f, s) => (s[N] >= MIN_N_PER_VEHICLE ? speedKmh(f, s) : null), fmt: fmtKmh, lowIsBad: true },
 };
@@ -112,13 +117,13 @@ function popupHtml(f, s) {
         <div class="kv">
             ${p.separation ? `<span>Lanes (OSM)</span><span>${LANES[p.separation]}${p.separation_checked ? ' ✓' : ''}</span>
             <span>Signals (OSM)</span><span>${p.signals}</span>` : ''}
-            ${p.signal_at_stop ? `<span>Dwell at a signal</span><span>${fmtS(dwellAtSignal(f) / s[N])} per vehicle</span>` : ''}
-            <span>Traversals</span><span>${s[N]}</span>
+            ${p.signal_at_stop && !range.untagged.length ? `<span>Dwell at a signal</span><span>${fmtS(dwellAtSignal(f) / s[N])} per vehicle</span>` : ''}
+            <span>Traversals${perDay()}</span><span>${fmtNum(s[N] / dayCount)}</span>
             <span>Mean time</span><span>${fmtS(s[DUR] / s[N])}</span>
             <span>Mean speed</span><span>${fmtKmh(speedKmh(f, s))}</span>
             <span>Free-flow running</span><span>${p.free_flow_s == null ? 'not enough data' : fmtS(p.free_flow_s)}</span>
             <span>Lost per vehicle</span><span>${fmtS(s[LOST] / s[N])}</span>
-            <span>Total lost</span><span>${fmtMin(s[LOST])}</span>
+            <span>Total lost${perDay()}</span><span>${fmtMin(s[LOST] / dayCount)}</span>
             <span>Mean delay growth</span><span>${fmtS(s[GROWTH] / s[N])}</span>
         </div>
     </div>`;
@@ -163,7 +168,7 @@ function renderTop(rows) {
         ? top.map((r, i) => `<li data-id="${esc(r.f.properties.id)}">
             <span class="rank">${i + 1}</span>
             <span class="name">${esc(r.f.properties.from)} → ${esc(r.f.properties.to)} <span class="routes">${esc(r.f.properties.routes.join(', '))}</span></span>
-            <span class="val">${fmtMin(r.s[LOST])}</span>
+            <span class="val">${fmtMin(r.s[LOST] / dayCount)}</span>
             <span></span><span class="bar" style="width:${(100 * r.s[LOST]) / max}%"></span>
         </li>`).join('')
         : '<li class="empty">No data for this selection.</li>';
@@ -179,14 +184,14 @@ function renderTop(rows) {
 function renderTotals(rows) {
     const t = [0, 0, 0, 0, 0, 0, 0];
     for (const r of rows) for (let i = 0; i < t.length; i++) t[i] += r.s[i];
-    $('t-lost').textContent = (t[LOST] / 3600).toFixed(1);
-    $('t-trav').textContent = t[N].toLocaleString('en');
-    $('t-km').textContent = Math.round(summary.km_driven).toLocaleString('en');
+    $('t-lost').textContent = (t[LOST] / dayCount / 3600).toFixed(1);
+    $('t-trav').textContent = Math.round(t[N] / dayCount).toLocaleString('en');
+    $('t-km').textContent = Math.round(summary.km_driven / dayCount).toLocaleString('en');
     const total = t[DWELL] + t[STOPPED] + t[RUNNING] || 1;
     $('split').innerHTML = splitSpans(t);
     const labels = { running: 'running', stopped: 'stopped away from stops', dwell: 'dwell at stops' };
     $('split-legend').innerHTML = SPLIT.map(([k, i]) =>
-        `<span><i class="swatch" style="background:var(--${k})"></i>${labels[k]} ${(t[i] / 3600).toFixed(1)} h (${Math.round((100 * t[i]) / total)}%)</span>`).join('');
+        `<span><i class="swatch" style="background:var(--${k})"></i>${labels[k]} ${(t[i] / dayCount / 3600).toFixed(1)} h (${Math.round((100 * t[i]) / total)}%)</span>`).join('');
 }
 
 // Time lost per km driven, by lane separation. Ignores the lane filter, since it compares its options.
@@ -194,7 +199,7 @@ function renderLanes() {
     const rows = features.filter(modeMatches).map((f) => ({ f, s: sumHours(f) })).filter((r) => r.s[N] > 0);
     if (!rows.some((r) => r.f.properties.separation)) {
         $('lanes-table').innerHTML = '';
-        $('lanes-note').textContent = 'No OpenStreetMap lane data for this day yet.';
+        $('lanes-note').textContent = 'No OpenStreetMap lane data for the selected days yet.';
         return;
     }
     const body = [];
@@ -206,15 +211,16 @@ function renderLanes() {
             const lost = group.reduce((a, r) => a + r.s[LOST], 0);
             const signals = group.reduce((a, r) => a + r.s[N] * (r.f.properties.signals || 0), 0);
             const perKm = (v) => (km ? v / km : 0);
-            body.push(`<tr><td>${tram ? '🚃' : '🚌'} ${LANES[status]}</td><td>${group.length}</td><td>${Math.round(km).toLocaleString('en')}</td>
+            body.push(`<tr><td>${tram ? '🚃' : '🚌'} ${LANES[status]}</td><td>${group.length}</td><td>${Math.round(km / dayCount).toLocaleString('en')}</td>
                 <td>${fmtS(perKm(lost))}</td><td>${perKm(signals).toFixed(1)}</td></tr>`);
         }
     }
-    $('lanes-table').innerHTML = `<thead><tr><th>Lanes</th><th>Segments</th><th>km driven</th><th>Lost / km</th><th>Signals / km</th></tr></thead><tbody>${body.join('')}</tbody>`;
+    $('lanes-table').innerHTML = `<thead><tr><th>Lanes</th><th>Segments</th><th>km driven${perDay()}</th><th>Lost / km</th><th>Signals / km</th></tr></thead><tbody>${body.join('')}</tbody>`;
     const dwell = rows.reduce((a, r) => a + r.s[DWELL], 0);
     const atSignal = rows.reduce((a, r) => a + dwellAtSignal(r.f), 0);
     $('lanes-note').innerHTML = `Lane and signal data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, matched automatically.
-        Up to ${fmtMin(atSignal)} of the ${fmtMin(dwell)} dwell is within 50 m of a signal ahead, so it may be queueing at the light. It isn't counted as lost.`;
+        Up to ${fmtMin(atSignal / dayCount)} of the ${fmtMin(dwell / dayCount)} dwell${perDay()} is within 50 m of a signal ahead, so it may be queueing at the light. It isn't counted as lost.${range.untagged.length
+            ? ` ${range.untagged.length} of ${dayCount} days were processed before signals were tagged, so the true figure is probably higher.` : ''}`;
 }
 
 function renderVehicles() {
@@ -259,7 +265,7 @@ function renderVehicles() {
         dot.setAttribute('cx', cx); dot.setAttribute('cy', cy); dot.setAttribute('visibility', 'visible');
         const tip = $('vpm-tip');
         tip.hidden = false;
-        tip.textContent = `${best.label} · ${best.v} vehicles`;
+        tip.textContent = `${best.label} · ${Math.round(best.v)} vehicles`;
         tip.style.left = `${(cx / W) * rect.width}px`;
         tip.style.top = `${(cy / H) * rect.height - 8}px`;
     };
@@ -270,6 +276,7 @@ function renderVehicles() {
     };
 }
 
+const tenth = (v) => Math.round(v * 10) / 10;
 let routeSort = { key: 'lost_h', dir: -1 };
 function renderRoutes() {
     const mode = $('mode').value;
@@ -279,6 +286,7 @@ function renderRoutes() {
     ];
     const rows = summary.routes
         .filter((r) => mode === 'all' || r.type === mode)
+        .map((r) => ({ ...r, trips: Math.round(r.trips / dayCount), km: tenth(r.km / dayCount), lost_h: tenth(r.lost_h / dayCount), dwell_h: tenth(r.dwell_h / dayCount) }))
         .sort((a, b) => {
             const av = a[routeSort.key], bv = b[routeSort.key];
             if (routeSort.key === 'name') return routeSort.dir * String(av).localeCompare(String(bv), 'en', { numeric: true });
@@ -305,7 +313,7 @@ function renderQuality() {
         ${summary.traversals_good.toLocaleString('en')} of ${summary.traversals.toLocaleString('en')} traversals have no ping gap over 60 s and are shown.
         Free-flow baseline for ${summary.free_flow.segments} segments (≥ ${summary.free_flow.min_samples} samples, ${summary.free_flow.window_days_found} day(s) of data);
         segments without one count only stopped time as lost.<br>
-        Observed / scheduled time: ${summary.observed_vs_scheduled}. Static feed ${esc(summary.static_feed_version)}, method ${esc(summary.method_version)}.`;
+        Observed / scheduled time: ${summary.observed_vs_scheduled}. Static feed ${esc(summary.static_feed_version)}, method ${esc(summary.method_version)}.${dayCount > 1 ? '<br>Over several days, line delays and headway CV are averages of the daily figures, weighted by trips.' : ''}`;
 }
 
 function render() {
@@ -321,36 +329,117 @@ function render() {
     renderRoutes();
 }
 
-async function loadDay(day) {
-    const [s, g] = await Promise.all([
-        fetch(`/api/analytics/${day}/summary.json`).then((r) => r.json()),
-        fetch(`/api/analytics/${day}/segments.geojson`).then((r) => r.json()),
-    ]);
-    summary = s;
-    features = g.features;
-    renderVehicles();
-    renderQuality();
-    render();
+const TYPE_NAMES = { weekday: ['weekday', 'weekdays'], saturday: ['Saturday', 'Saturdays'], sunday: ['Sunday', 'Sundays'], holiday: ['public holiday', 'public holidays'] };
+const fmtDay = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' });
+const fmtDays = (days) => (days.length > 6 ? `${days.slice(0, 6).map(fmtDay).join(', ')} and ${days.length - 6} more` : days.map(fmtDay).join(', '));
+
+// Which days the figures cover, and which they don't.
+function renderPeriod() {
+    const days = range.included;
+    const counts = Object.entries(TYPE_NAMES)
+        .map(([type, names]) => [days.filter((d) => d.type === type).length, names])
+        .filter(([n]) => n)
+        .map(([n, names]) => `${n} ${names[n === 1 ? 0 : 1]}`);
+    const notes = [];
+    if (days.length === 1) notes.push(`<strong>${fmtDay(days[0].day)}</strong>, ${days[0].holiday ? `public holiday (${esc(days[0].holiday)})` : TYPE_NAMES[days[0].type][0]}.`);
+    else if (days.length) notes.push(`<strong>${days.length} days</strong>: ${counts.join(', ')}. Figures are averages per day.`);
+    else notes.push('<strong>No processed days match.</strong> Try a longer range or another day type.');
+    if (range.missing.length) notes.push(`Missing: ${fmtDays(range.missing)}.`);
+    if (range.partial.length) notes.push(`Incomplete recording, still included: ${fmtDays(range.partial)}.`);
+    if (range.other_method.length) notes.push(`Left out because an older or newer method processed them: ${fmtDays(range.other_method.map((d) => d.day))}.`);
+    $('period').innerHTML = notes.join('<br>');
+}
+
+function showEmpty(message) {
+    features = [];
+    segLayer.clearLayers();
+    lines = new Map();
+    legend.getContainer().innerHTML = '';
+    for (const id of ['t-lost', 't-trav', 't-km']) $(id).textContent = '–';
+    for (const id of ['split', 'split-legend', 'vpm', 'routes', 'quality']) $(id).replaceChildren();
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = message;
+    $('top').replaceChildren(li);
+}
+
+let processed = []; // newest first
+let request = 0;
+
+async function load() {
+    const from = $('day-from').value, to = $('day-to').value;
+    const current = ++request; // a slow answer must not replace a newer selection
+    for (const b of $('presets').children) b.setAttribute('aria-pressed', to === processed[0] && from === presetStart(+b.dataset.days));
+    if (!from || !to || from > to) {
+        document.body.classList.remove('loading');
+        summary = null;
+        $('period').textContent = 'The first day must be on or before the last day.';
+        showEmpty('Choose a valid date range.');
+        return;
+    }
+    document.body.classList.add('loading');
+    $('period').textContent = 'Loading…';
+    try {
+        const response = await fetch(`/api/analytics/range?${new URLSearchParams({ from, to, types: $('types').value })}`);
+        const body = await response.json().catch(() => null);
+        if (current !== request) return;
+        if (!response.ok || !body) throw new Error(body?.error || `HTTP ${response.status}`);
+        ({ range, summary } = body);
+        features = body.segments.features;
+        dayCount = Math.max(1, range.included.length);
+        for (const el of document.querySelectorAll('.per-day')) el.textContent = perDay();
+        for (const el of document.querySelectorAll('.mean-day')) el.textContent = dayCount > 1 ? ', average day' : '';
+        renderPeriod();
+        if (summary) {
+            renderVehicles();
+            renderQuality();
+            render();
+        } else showEmpty('No data for this selection.');
+    } catch (error) {
+        if (current !== request) return;
+        summary = null;
+        $('period').textContent = '';
+        showEmpty(`Analytics data unavailable (${error.message}).`);
+    } finally {
+        if (current === request) document.body.classList.remove('loading');
+    }
+}
+
+// First day of the preset that ends on the latest processed day.
+function presetStart(days) {
+    const start = new Date(Date.parse(`${processed[0]}T00:00:00Z`) - (days - 1) * 86400000).toISOString().slice(0, 10);
+    const oldest = processed[processed.length - 1];
+    return start < oldest ? oldest : start;
 }
 
 async function init() {
     const response = await fetch('/api/analytics/days');
     const days = await response.json().catch(() => null);
     if (!response.ok || !Array.isArray(days)) {
-        const li = document.createElement('li');
-        li.className = 'empty';
-        li.textContent = `Analytics data unavailable (${days?.error || `HTTP ${response.status}`}).`;
-        $('top').replaceChildren(li);
+        showEmpty(`Analytics data unavailable (${days?.error || `HTTP ${response.status}`}).`);
         return;
     }
     if (!days.length) {
-        $('top').innerHTML = '<li class="empty">No processed days yet. The nightly job adds yesterday each morning.</li>';
+        showEmpty('No processed days yet. The nightly job adds yesterday each morning.');
         return;
     }
-    for (const d of days) $('day').add(new Option(d, d));
-    $('day').onchange = () => loadDay($('day').value);
-    for (const id of ['from', 'to', 'mode', 'lanes', 'metric']) $(id).onchange = render;
-    await loadDay(days[0]);
+    processed = days;
+    for (const id of ['day-from', 'day-to']) {
+        $(id).min = days[days.length - 1];
+        $(id).max = days[0];
+        $(id).value = days[0];
+        $(id).onchange = load;
+    }
+    $('types').onchange = load;
+    for (const b of $('presets').children) {
+        b.onclick = () => {
+            $('day-from').value = presetStart(+b.dataset.days);
+            $('day-to').value = processed[0];
+            load();
+        };
+    }
+    for (const id of ['from', 'to', 'mode', 'lanes', 'metric']) $(id).onchange = () => { if (summary) render(); };
+    await load();
 }
 
 init();
