@@ -149,7 +149,7 @@ What it does, per service day (see PLAN.md for the reasoning):
 
 ### Lane separation and traffic signals
 
-`python -m analytics.osm` tags each static feed's segments from OpenStreetMap (through the Overpass API). The nightly job does it once per feed version; if OpenStreetMap is unreachable it processes the day without tags and tries again the next night. Days processed before tagging need reprocessing to show the tags. Use `--force` to pick up later map edits.
+`python -m analytics.osm` tags each static feed's segments from one saved copy of OpenStreetMap (`streets/<map_date>/osm.json.gz`). The nightly job does it once per feed version. The first time, it downloads [Geofabrik's Croatia extract](https://download.geofabrik.de/europe/croatia.html) (about 200 MB, needs that much temporary disk) and keeps the part around ZET's lines; a public Overpass server is the fallback. If neither can be reached it processes the day without tags and tries again the next night, and the log says what happened for each address. Days processed before tagging need reprocessing to show the tags. Use `--new-map` to pick up later map edits.
 
 - **separated**: at least 80% of the segment (where known) is on track or road closed to cars.
 - **mixed**: at least 80% is shared with cars. A road with no bus or tram lane mapped counts as shared.
@@ -169,7 +169,7 @@ Lane and signal data © OpenStreetMap contributors, [ODbL](https://www.openstree
 - `match-<feed>.json`: the share of route length that fits (matched within 15 m and connected to the stretch before it), per mode, plus the worst lines.
 - `misses-<feed>.geojson`: the stretches that don't fit, with their lines, to look at on a map.
 - `match-<feed>.parquet`: the way matched every 20 m along each shape.
-- `osm.json.gz`: the saved map. Later OpenStreetMap edits don't affect it; `--new-map` saves and uses a fresh copy.
+- `osm.json.gz`: the saved map, shared with the lane tagging above. Later OpenStreetMap edits don't affect it.
 
 ## Data Source
 
