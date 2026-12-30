@@ -97,6 +97,10 @@ def main():
     if run_module("osm") != 0:
         print("warning: OpenStreetMap tagging failed, processing without missing tags", file=sys.stderr, flush=True)
 
+    # Street pieces that lines share, also once per feed. Without them a day gets only stop-to-stop figures.
+    if run_module("streets") != 0:
+        print("warning: cutting streets into pieces failed, processing without them", file=sys.stderr, flush=True)
+
     def process(day):
         print(f"== service day {day}", flush=True)
         return run_module("process_day", day, "--min-samples", str(args.min_samples))
@@ -109,10 +113,6 @@ def main():
         missing = missing_days(store, yesterday_date, args.look_back)
         print(f"missing days: {', '.join(missing) or 'none'}", flush=True)
     processed, no_data, failed = catch_up(missing, yesterday, args.limit, process)
-
-    # Match ZET's routes to a saved OpenStreetMap network, once per feed. Nothing depends on it yet.
-    if run_module("streets") != 0:
-        print("warning: matching routes to streets failed, trying again next run", file=sys.stderr, flush=True)
 
     waiting = [d for d in missing if d not in {*processed, *no_data, *failed}]
     for label, days in [("processed", processed), ("no data archived", no_data), ("FAILED", failed),

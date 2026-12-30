@@ -4,7 +4,7 @@
 
 Reads and writes through the store (local data/ or the R2 bucket, see store.py).
 Idempotent: rewrites derived/<date>/ completely. Implements PLAN.md steps 1-7
-for stop-to-stop segments.
+for stop-to-stop segments, and steps 3-5 and 7 for street pieces (pieces.py).
 """
 
 import argparse
@@ -18,10 +18,10 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from . import LOCAL_TZ, METHOD_VERSION, osm
+from . import LOCAL_TZ, METHOD_VERSION, osm, pieces
 from . import store as stores
 from .day_types import day_type as day_type_of
-from .geo import dense_shape, to_metric
+from .geo import dense_shape, locate_stops_on_shape, to_metric
 from .pings import read_pings
 from .static_gtfs import version_for
 
@@ -38,6 +38,8 @@ MAX_GAP_S = 60.0          # traversals with a longer ping gap are excluded from 
 DEPART_M = 10.0           # a trip departs its first stop when it gets this far past it (beats terminus GPS jitter)
 FREE_FLOW_QUANTILE = 0.15
 FREE_FLOW_WINDOW_DAYS = 28
+FREE_FLOW_SHARDS = 16
+PACE_SHARE = 0.5          # rides covering less of a street piece than this don't count towards its free flow
 
 EXIT_NO_DATA = 3          # exit status when the archive has nothing for the day
 
@@ -68,6 +70,8 @@ class Static:
         self.stop_times = read("stop_times", filters=[("trip_id", "in", set(trip_ids))])
         # None until analytics.osm has tagged this feed; everything else works without.
         self.segment_tags, self.shape_signals, self.osm_meta = osm.load_tags(store, version) or (None, {}, None)
+        # None until analytics.streets has cut this feed's streets into pieces.
+        self.pieces = pieces.load(store, version)
 
     def dense(self, shape_id):
         return dense_shape(shape_id, self.shapes.at[shape_id, "wkb"])
@@ -177,10 +181,85 @@ def split_time(t, d, stop_d, signal_d=()):
     return {name: np.concatenate([[0.0], np.cumsum(np.where(mask, dt, 0.0))]) for name, mask in cats.items()}
 
 
+def make_tracks(t, d, runs, boundaries):
+    """[(t, d, crossing times, ping gaps)] per run of at least two pings."""
+    out = []
+    for run in np.unique(runs[runs >= 0]):
+        m = runs == run
+        if m.sum() >= 2:
+            out.append((t[m], d[m], *crossings(t[m], d[m], boundaries)))
+    return out
+
+
+class StreetTimes:
+    """Collects the time each ride spends on each street piece.
+
+    A busy day has several hundred thousand of these, so they are kept as arrays per trip.
+    """
+
+    TIMES = ["duration_s", "dwell_s", "stopped_s", "running_s", "dwell_signal_s", "max_gap_s", "share"]
+
+    def __init__(self, street_pieces):
+        self.pieces = street_pieces
+        self.parts, self.trips = [], []
+        self.stats = {"trips": 0, "trips_without_pieces": 0, "redrawn_pings": 0, "redrawn_off_route": 0}
+
+    def add(self, trip_id, vehicle_id, trip, tracks, stop_d, signal_d):
+        """tracks: [(t, d, ...)] along the shape the pieces are measured on."""
+        along = self.pieces.of_shape.get(trip["shape_id"])
+        if along is None:
+            self.stats["trips_without_pieces"] += 1
+            return
+        self.stats["trips"] += 1
+        piece, d0, d1, share = along
+        # Only between the first and the last stop: before and after, the vehicle may be waiting for its next trip.
+        start = stop_d[0] + DEPART_M
+        lo, hi = np.maximum(d0, start), np.minimum(d1, stop_d[-1])
+        on = hi - lo >= pieces.MIN_PART_M
+        piece, share, lo, hi = piece[on], (share * (hi - lo) / (d1 - d0))[on], lo[on], hi[on]
+        if not len(piece):
+            return
+        n = len(piece)
+        boundaries = np.concatenate([[start], lo, hi])
+        crossed = np.vstack([crossings(t, d, boundaries)[0] for t, d, *_ in tracks])
+        pick = pick_crossings(crossed)
+        enters, leaves = pick[1:n + 1], pick[n + 1:]
+        number = len(self.trips)
+        self.trips.append((trip_id, vehicle_id, trip["route_id"]))
+        for r in np.unique(enters[enters >= 0]):
+            i = np.flatnonzero((enters == r) & (leaves == r))
+            if not len(i):
+                continue
+            t, d = tracks[r][:2]
+            entry, exit_ = crossed[r, 1 + i], crossed[r, 1 + n + i]
+            spent = {k: np.interp(exit_, t, v) - np.interp(entry, t, v) for k, v in split_time(t, d, stop_d, signal_d).items()}
+            dt = np.diff(t)
+            a = np.maximum(0, np.searchsorted(t, entry, side="right") - 1)
+            b = np.maximum(a + 1, np.searchsorted(t, exit_, side="left"))
+            gap = [dt[x:y].max() for x, y in zip(a, b)]
+            times = [exit_ - entry, spent["dwell"], spent["stopped"], spent["running"], spent["dwell_signal"], gap, share[i]]
+            self.parts.append((np.full(len(i), number, np.int32), piece[i], entry, np.array(times, dtype=np.float32)))
+
+    def frame(self):
+        """One row per ride and piece."""
+        if not self.parts:
+            return None
+        number = np.concatenate([p[0] for p in self.parts])
+        trip_id, vehicle_id, route_id = (pd.Categorical(v) for v in zip(*self.trips))
+        df = pd.DataFrame({
+            "piece_id": pd.Categorical.from_codes(np.concatenate([p[1] for p in self.parts]), self.pieces.table["piece_id"]),
+            "trip_id": trip_id[number], "vehicle_id": vehicle_id[number], "route_id": route_id[number],
+            "entry_ts": np.concatenate([p[2] for p in self.parts])})
+        times = np.concatenate([p[3] for p in self.parts], axis=1)
+        self.parts = []
+        return df.assign(**dict(zip(self.TIMES, times)))
+
+
 def process_trips(pings, static, service_date):
     origin = service_day_origin(service_date)
     stats = {"trip_instances": 0, "no_static_trip": 0, "no_shape": 0, "off_route": 0, "backwards": 0, "anchors": 0}
     trav_rows, cross_rows, km_rows = [], [], []
+    streets = StreetTimes(static.pieces) if static.pieces else None
     st_by_trip = static.stop_times.set_index("trip_id").sort_index()
 
     pings = pings.copy()
@@ -203,21 +282,29 @@ def process_trips(pings, static, service_date):
         signal_d = static.shape_signals.get(trip["shape_id"], ())
         stop_at_signal = signal_ahead(stop_d, np.asarray(signal_d, float))
 
-        t = g["ts"].to_numpy().astype(float)
-        d, runs = project_trip(t, g["x"].to_numpy(), g["y"].to_numpy(), dense, sched_t, stop_d, stats)
+        t, x, y = g["ts"].to_numpy().astype(float), g["x"].to_numpy(), g["y"].to_numpy()
+        d, runs = project_trip(t, x, y, dense, sched_t, stop_d, stats)
 
         # The first stop is usually at the very start of the shape (d = 0), where no ping
         # can be before it; measure its departure a few metres past it instead.
         boundaries = stop_d.astype(float)
         boundaries[0] += DEPART_M
-        tracks = []
-        for run in np.unique(runs[runs >= 0]):
-            m = runs == run
-            tr, dr = t[m], d[m]
-            if len(tr) < 2:
-                continue
-            km_rows.append((trip["route_id"], vehicle_id, trip_id, dr[-1] - dr[0], tr[-1] - tr[0]))
-            tracks.append((tr, dr, *crossings(tr, dr, boundaries)))
+        tracks = make_tracks(t, d, runs, boundaries)
+        km_rows += [(trip["route_id"], vehicle_id, trip_id, dr[-1] - dr[0], tr[-1] - tr[0]) for tr, dr, *_ in tracks]
+
+        if streets:
+            if redrawn := static.pieces.dense(trip["shape_id"]):
+                # ZET draws this shape as straight hops. Follow the vehicle along the streets instead.
+                xy = static.stops.loc[ps["stop_id"], ["x", "y"]].to_numpy()
+                street_stop_d = locate_stops_on_shape(redrawn, *xy.T)[0]
+                seen = {"off_route": 0, "backwards": 0, "anchors": 0}
+                street_d, street_runs = project_trip(t, x, y, redrawn, sched_t, street_stop_d, seen)
+                streets.stats["redrawn_pings"] += len(t)
+                streets.stats["redrawn_off_route"] += seen["off_route"]
+                if street_tracks := make_tracks(t, street_d, street_runs, street_stop_d):
+                    streets.add(trip_id, vehicle_id, trip, street_tracks, street_stop_d, ())
+            elif tracks:
+                streets.add(trip_id, vehicle_id, trip, tracks, stop_d, signal_d)
         if not tracks:
             continue
 
@@ -262,13 +349,14 @@ def process_trips(pings, static, service_date):
         "trip_id", "vehicle_id", "route_id", "direction_id", "stop_idx", "stop_id", "cross_ts", "scheduled_ts", "gap_s"])
     cross["delay_s"] = cross["cross_ts"] - cross["scheduled_ts"]
     km = pd.DataFrame(km_rows, columns=["route_id", "vehicle_id", "trip_id", "metres", "seconds"])
-    return trav, cross, km, stats
+    return trav, cross, km, stats, streets
 
 
-def free_flow(store, today_trav, service_date, min_samples):
-    """15th percentile of running time per segment over the trailing window (including today)."""
+def free_flow(store, today_trav, service_date, min_samples, table="traversals", key="segment_id", value="running_s",
+              method=METHOD_VERSION):
+    """15th percentile of `value` (running time) per segment over the trailing window (including today)."""
     day = datetime.strptime(service_date, "%Y%m%d")
-    wanted = {f"derived/{day - timedelta(days=k):%Y-%m-%d}/traversals.parquet" for k in range(1, FREE_FLOW_WINDOW_DAYS)}
+    wanted = {f"derived/{day - timedelta(days=k):%Y-%m-%d}/{table}.parquet" for k in range(1, FREE_FLOW_WINDOW_DAYS)}
     keys = sorted(k for k in store.list("derived/") if k in wanted)
 
     # The window is ~4 million rows. Keep only a segment number and a float32 per
@@ -277,19 +365,24 @@ def free_flow(store, today_trav, service_date, min_samples):
     codes, seconds = [], []
 
     def add(df):
-        df = df[(df["max_gap_s"] <= MAX_GAP_S) & (df["method_version"] == METHOD_VERSION)]
-        day_codes, segments = pd.factorize(df["segment_id"])
+        df = df[(df["max_gap_s"] <= MAX_GAP_S) & (df["method_version"] == method) & df[value].notna()]
+        day_codes, segments = pd.factorize(df[key])
         numbers = np.array([segment_no.setdefault(s, len(segment_no)) for s in segments], dtype=np.int32)
         codes.append(numbers[day_codes])
-        seconds.append(df["running_s"].to_numpy(dtype=np.float32))
+        seconds.append(df[value].to_numpy(dtype=np.float32))
 
     add(today_trav)
-    columns = ["segment_id", "running_s", "max_gap_s", "method_version"]
+    columns = [key, value, "max_gap_s", "method_version"]
     for _, body in stores.get_many(store, keys, chunk=4):
         add(pq.read_table(io.BytesIO(body), columns=columns).to_pandas())
-    g = pd.Series(np.concatenate(seconds)).groupby(np.concatenate(codes))
-    ff = pd.DataFrame({"free_flow_s": g.quantile(FREE_FLOW_QUANTILE), "ff_samples": g.size()})
-    ff.index = pd.Index(list(segment_no), name="segment_id", dtype=object)[ff.index]
+    # Grouping needs many times the memory of the rows themselves, so take a share of the segments at a time.
+    parts = []
+    for i in range(FREE_FLOW_SHARDS):
+        mine = [c % FREE_FLOW_SHARDS == i for c in codes]
+        g = pd.Series(np.concatenate([v[m] for v, m in zip(seconds, mine)])).groupby(np.concatenate([c[m] for c, m in zip(codes, mine)]))
+        parts.append(pd.DataFrame({"free_flow_s": g.quantile(FREE_FLOW_QUANTILE), "ff_samples": g.size()}))
+    ff = pd.concat(parts).sort_index()
+    ff.index = pd.Index(list(segment_no), name=key, dtype=object)[ff.index]
     return ff[ff["ff_samples"] >= min_samples], len(codes)
 
 
@@ -339,7 +432,71 @@ def segment_tag_properties(static, seg_id, signal_at_stop):
             "signal_at_stop": signal_at_stop}
 
 
-def write_outputs(store, out, service_date, static, pings, coverage, trav, cross, km, stats, ff, ff_days, min_samples):
+HOURLY = ["n", "duration_s", "dwell_s", "stopped_s", "running_s", "lost_s", "delay_growth_s", "dwell_signal_s"]
+
+
+def write_streets(store, out, service_date, static, streets, min_samples):
+    """Time per street piece. Same layout as segments.geojson, so the dashboard can show either.
+
+    n counts a ride over part of a piece as that part, so n x length is the distance driven and
+    lost / n the time lost over the whole piece. There is no schedule per piece, so no delay growth.
+    """
+    df = streets.frame()
+    if df is None:
+        return None
+    method = static.pieces.version
+    df["method_version"] = pd.Categorical.from_codes(np.zeros(len(df), np.int8), [method])
+    length = static.pieces.table.set_index("piece_id")["length_m"]
+    metres = df["share"] * length.to_numpy(np.float32)[df["piece_id"].cat.codes]
+    df["pace"] = (df["running_s"] / metres).where(df["share"] >= PACE_SHARE).astype(np.float32)
+    ff, ff_days = free_flow(store, df, service_date, min_samples, "street_traversals", "piece_id", "pace", method)
+    free_pace = ff["free_flow_s"].reindex(static.pieces.table["piece_id"]).to_numpy(np.float32)[df["piece_id"].cat.codes]
+    df["lost_s"] = df["stopped_s"] + (df["running_s"] - free_pace * metres).clip(lower=0).fillna(0)
+    store.put(f"{out}/street_traversals.parquet", stores.parquet_bytes(df))
+
+    good = df.loc[df["max_gap_s"] <= MAX_GAP_S, ["piece_id", "route_id", "entry_ts", "share", *HOURLY[1:6], "dwell_signal_s"]]
+    good["hour"] = pd.to_datetime(good.pop("entry_ts"), unit="s", utc=True).dt.tz_convert(LOCAL_TZ).dt.hour
+    names = static.routes["route_short_name"]
+    good["line"] = good.pop("route_id").map(names).astype(str)
+    good = good.rename(columns={"share": "n"})
+    # Sum in float64: float32 loses seconds over a day.
+    good = good.astype({c: float for c in ["n", *HOURLY[1:6], "dwell_signal_s"]})
+    by_line = good.groupby(["line", "piece_id", "hour"], observed=True).sum()
+    by_line["delay_growth_s"] = 0.0
+    hourly = by_line.groupby(["piece_id", "hour"], observed=True).sum()
+
+    def rows(table):
+        """{first key: {hour: row}}, whole seconds."""
+        found = {}
+        values = table[HOURLY].to_numpy()
+        for (piece_id, hour), v in zip(table.index, values):
+            found.setdefault(piece_id, {})[int(hour)] = [round(float(v[0]), 2), *(int(x) for x in np.rint(v[1:]))]
+        return found
+
+    lines_on = by_line.reset_index().groupby("piece_id", observed=True)["line"].agg(lambda s: sorted(set(s), key=lambda r: (len(r), r)))
+    table = static.pieces.table.set_index("piece_id")
+    features = []
+    for piece_id, h in rows(hourly).items():
+        p = table.loc[piece_id]
+        free = ff["free_flow_s"].get(piece_id)
+        features.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": json.loads(p["coords_wgs84"])}, "properties": {
+            "id": piece_id, "street": p["street"], "near": p["near_stop"], "length_m": round(float(p["length_m"])),
+            "routes": lines_on[piece_id], "tram": p["mode"] == "tram",
+            "free_flow_s": None if free is None else round(float(free) * float(p["length_m"]), 1),
+            "separation": p["separation"], "reserved_share": float(p["reserved_share"]), "signals": int(p["signals"]), "h": h}})
+    store.put(f"{out}/streets.geojson", json.dumps({"type": "FeatureCollection", "features": features}, ensure_ascii=False,
+                                                   separators=(",", ":")).encode())
+    # The same sums per line, for looking at a single line.
+    store.put(f"{out}/street_lines.json", json.dumps(
+        {line: rows(g.droplevel("line")) for line, g in by_line.groupby(level="line")}, separators=(",", ":")).encode())
+    return {"method_version": method, "map_date": static.pieces.date, "pieces_observed": len(features), **streets.stats,
+            "traversals": len(df), "traversals_good": len(good),
+            "free_flow": {"pieces": len(ff), "min_samples": min_samples, "window_days_found": ff_days},
+            "vehicle_hours": {k: round(float(good[k].sum()) / 3600, 2) for k in HOURLY[1:6]}}
+
+
+def write_outputs(store, out, service_date, static, pings, coverage, trav, cross, km, stats, ff, ff_days, min_samples,
+                  streets=None):
     tz = LOCAL_TZ
     trav = trav.join(ff, on="segment_id")
     trav["good"] = trav["max_gap_s"] <= MAX_GAP_S
@@ -440,6 +597,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
         "km_driven": round(float(km["metres"].sum()) / 1000, 1),
         "vehicle_hours": {k: round(float(good[k].sum()) / 3600, 2)
                           for k in ["duration_s", "dwell_s", "stopped_s", "running_s", "excess_running_s", "lost_s"]},
+        "streets": streets,
         "osm": static.osm_meta,
         "dwell_ambiguity": None if static.osm_meta is None else
         dwell_ambiguity(good, static.routes.index[static.routes["route_type"] == 0]),
@@ -465,11 +623,13 @@ def process_day(store, date, min_samples=20):
     static = Static(store, version_for(store, service_date, trip_ids), trip_ids)
     print(f"static feed {static.version}")
 
-    trav, cross, km, stats = process_trips(pings, static, service_date)
+    trav, cross, km, stats, street_times = process_trips(pings, static, service_date)
     trav["method_version"] = METHOD_VERSION
     ff, ff_days = free_flow(store, trav, service_date, min_samples)
-    return write_outputs(store, f"derived/{date}", service_date, static, pings, coverage,
-                         trav, cross, km, stats, ff, ff_days, min_samples)
+    out = f"derived/{date}"
+    streets = write_streets(store, out, service_date, static, street_times, min_samples) if street_times else None
+    return write_outputs(store, out, service_date, static, pings, coverage,
+                         trav, cross, km, stats, ff, ff_days, min_samples, streets)
 
 
 def print_summary(summary):
