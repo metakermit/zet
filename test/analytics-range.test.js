@@ -63,6 +63,16 @@ test('loadRange sums days, takes tags from the newest, and reports what it left 
     assert.equal(r.summary.vehicles_per_minute[0].vehicles, 10); // mean over days with data, not over all days
 });
 
+test('loadRange keeps tags and signal dwell when only some days have them', async () => {
+    const r = await loadRange({ from: '2026-12-01', to: '2026-12-31', ...archive({
+        '2026-12-21': [summary(), geo(['a', { 8: [1, 2] }])],
+        '2026-12-22': [summary({ osm: {} }), geo(['a', { 8: [1, 2, 5] }, { separation: 'mixed' }])],
+        '2026-12-23': [summary(), geo(['a', { 8: [1, 2] }])],
+    }) });
+    assert.deepEqual(r.segments.features[0].properties, { id: 'a', separation: 'mixed', h: { 8: [3, 6, 5] } });
+    assert.deepEqual(r.range.untagged, ['2026-12-21', '2026-12-23']);
+});
+
 test('loadRange with holidays only, and with nothing', async () => {
     const holiday = await loadRange({ from: '2026-12-21', to: '2026-12-28', types: ['holiday'], ...archive(DAYS) });
     assert.deepEqual(holiday.range.included, [{ day: '2026-12-25', type: 'holiday', holiday: 'Christmas Day' }]);

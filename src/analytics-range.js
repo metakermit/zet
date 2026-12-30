@@ -35,7 +35,7 @@ export function pickMethod(days) {
 }
 
 // Adds a day's features (oldest day first) to `segments`: id -> { feature, h }.
-// Names, geometry, tags and free flow come from the newest day that has the segment.
+// Names, geometry and free flow come from the newest day that has the segment, tags from the newest day that has them.
 export function addFeatures(segments, features) {
     for (const f of features) {
         const { h, ...properties } = f.properties;
@@ -45,7 +45,9 @@ export function addFeatures(segments, features) {
             const acc = (hours[hour] ??= []);
             for (let i = 0; i < row.length; i++) acc[i] = (acc[i] ?? 0) + row[i];
         }
-        segments.set(properties.id, { feature: { type: f.type, geometry: f.geometry, properties }, h: hours });
+        segments.set(properties.id, {
+            feature: { type: f.type, geometry: f.geometry, properties: { ...seen?.feature.properties, ...properties } }, h: hours,
+        });
     }
 }
 
@@ -136,6 +138,8 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
         from, to, types, missing,
         included: included.map(({ day }) => ({ day, type: dayType(day), holiday: holidayName(day) })),
         other_method: found.filter((d) => d.method !== method).map(({ day, method: m }) => ({ day, method_version: m })),
+        // Processed without OpenStreetMap tags: no count of dwell near signals.
+        untagged: included.filter((d) => !d.summary.osm).map((d) => d.day),
         partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
     };
     if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };

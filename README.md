@@ -146,6 +146,21 @@ What it does, per service day (see PLAN.md for the reasoning):
 
 `/analytics` combines any range of up to 100 days, filtered by day type: weekday, Saturday, Sunday or Croatian public holiday (`analytics/holidays.json`; a holiday counts as one whatever day it falls on). The web service adds up the per-day outputs on request (`GET /api/analytics/range?from=&to=&types=`), so no extra files or backfill are needed, and the page shows averages per included day. It lists days that are missing or only partly recorded. If the range mixes `method_version`s, only the days using the most common one are included and the others are named; reprocess those to bring them in.
 
+### Lane separation and traffic signals
+
+`python -m analytics.osm` tags each static feed's segments from OpenStreetMap (through the Overpass API). The nightly job does it once per feed version; if OpenStreetMap is unreachable it processes the day without tags and tries again the next night. Days processed before tagging need reprocessing to show the tags. Use `--force` to pick up later map edits.
+
+- **separated**: at least 80% of the segment (where known) is on track or road closed to cars.
+- **mixed**: at least 80% is shared with cars. A road with no bus or tram lane mapped counts as shared.
+- **partial**: a painted tram or bus lane, or a segment that changes along the way.
+- **unknown**: the map doesn't settle it for more than 30% of the segment, for example a track drawn beside a road whose width isn't mapped.
+
+To correct a segment by hand, add `segment_id,status,note` to `analytics/separation_overrides.csv` (the ID is `<from stop_id>><to stop_id>`) and reprocess.
+
+Signals are counted once per junction (nodes within 50 m along the route), including signalled pedestrian crossings. Dwell with a signal at most 50 m ahead is also recorded as `dwell_signal_s`, because it could be a queue at the light. It stays in dwell and isn't counted as lost: `dwell_ambiguity` in `summary.json` gives the upper bound and a rough estimate per mode, to decide whether the split should change.
+
+Lane and signal data © OpenStreetMap contributors, [ODbL](https://www.openstreetmap.org/copyright).
+
 ## Data Source
 
 The application uses the GTFS real-time feed from ZET:

@@ -125,6 +125,15 @@
                     <option value="bus">Buses</option>
                 </select>
             </label>
+            <label>Lanes
+                <select id="lanes">
+                    <option value="all">All</option>
+                    <option value="separated">Separated</option>
+                    <option value="partial">Partly / painted lane</option>
+                    <option value="mixed">Mixed traffic</option>
+                    <option value="unknown">Unknown</option>
+                </select>
+            </label>
             <label>Colour by
                 <select id="metric">
                     <option value="total">Total time lost</option>
@@ -143,6 +152,10 @@
         <h2>Where the time goes</h2>
         <div class="split" id="split"></div>
         <div class="split-legend" id="split-legend"></div>
+
+        <h2>Separated lanes vs mixed traffic</h2>
+        <div class="table-wrap"><table id="lanes-table"></table></div>
+        <div class="note" id="lanes-note"></div>
 
         <h2>Vehicles in service<span class="mean-day"></span></h2>
         <div class="chart" id="vpm"></div>
