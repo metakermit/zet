@@ -6,7 +6,8 @@
 A day is missing when it has no derived/<date>/summary.json. Yesterday always
 gets a turn; the rest of the limit goes to older missing days, oldest first,
 because each day's free-flow baseline uses the days before it. Room left after
-that goes to days processed before their feed had its current lane and signal tags. Exits with
+that goes to days processed before their feed had its current lane and signal tags
+or street pieces, oldest first for the same reason. Exits with
 status 1 if a day failed or yesterday has no data, so Render sends its
 cron-failure notification.
 
@@ -16,6 +17,7 @@ pings run until 06:00 the next morning.
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -26,7 +28,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import LOCAL_TZ
+from . import LOCAL_TZ, pieces
 from . import store as stores
 from .process_day import EXIT_NO_DATA
 
@@ -41,9 +43,10 @@ def missing_days(store, yesterday, look_back):
     return [d for d in days if d not in done]
 
 
-def untagged_days(store, yesterday, look_back):
-    """Days processed without OpenStreetMap tags, or with ones made by older rules, that their feed has by now; newest first."""
+def outdated_days(store, yesterday, look_back):
+    """Days processed without the OpenStreetMap tags or street pieces that their feed has by now, or with older ones; oldest first."""
     rules = {m[1]: json.loads(store.get(k)).get("rules") for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
+    pieces_of = functools.cache(lambda feed: pieces.current_method(store, feed))
     oldest, newest = f"{yesterday - timedelta(days=look_back - 1):%Y-%m-%d}", f"{yesterday:%Y-%m-%d}"
     days = []
     for key in store.list("derived/"):
@@ -52,9 +55,11 @@ def untagged_days(store, yesterday, look_back):
             continue
         summary = json.loads(store.get(key))
         feed, used = summary.get("static_feed_version"), summary.get("osm")
-        if feed in rules and (not used or used.get("rules") != rules[feed]):
+        old_tags = feed in rules and (not used or used.get("rules") != rules[feed])
+        method = pieces_of(feed)
+        if old_tags or (method and (summary.get("streets") or {}).get("method_version") != method):
             days.append(m[1])
-    return sorted(days, reverse=True)
+    return sorted(days)
 
 
 def catch_up(missing, yesterday, limit, process):
@@ -133,9 +138,9 @@ def main():
     processed, no_data, failed = catch_up(missing, yesterday, args.limit, process)
 
     if not args.date and len(processed) < args.limit:
-        untagged = untagged_days(store, yesterday_date, args.look_back)
-        print(f"days without current lane tags: {', '.join(untagged) or 'none'}", flush=True)
-        for day in untagged[:args.limit - len(processed)]:
+        outdated = outdated_days(store, yesterday_date, args.look_back)
+        print(f"days without current lane tags or street pieces: {', '.join(outdated) or 'none'}", flush=True)
+        for day in outdated[:args.limit - len(processed)]:
             (processed if process(day) == 0 else failed).append(day)
 
     waiting = [d for d in missing if d not in {*processed, *no_data, *failed}]

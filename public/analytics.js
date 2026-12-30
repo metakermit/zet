@@ -345,6 +345,7 @@ function renderQuality() {
         ${summary.traversals_good.toLocaleString('en')} of ${summary.traversals.toLocaleString('en')} traversals have no ping gap over 60 s and are shown.
         Free-flow baseline for ${summary.free_flow.segments} ${streetsView() ? 'street pieces' : 'segments'} (≥ ${summary.free_flow.min_samples} samples, ${summary.free_flow.window_days_found} day(s) of data);
         ${streetsView() ? 'pieces' : 'segments'} without one count only stopped time as lost.<br>
+        ${streetsView() ? 'Shorter pieces show more of the time lost, so totals are higher than stop to stop. Compare days and places within one view.<br>' : ''}
         Observed / scheduled time: ${summary.observed_vs_scheduled}. Static feed ${esc(summary.static_feed_version)}, method ${esc(summary.method_version)}.${dayCount > 1 ? '<br>Over several days, line delays and headway CV are averages of the daily figures, weighted by trips.' : ''}`;
 }
 

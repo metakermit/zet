@@ -157,9 +157,13 @@ Decided: cut pieces of about 200 m from a saved copy of the OpenStreetMap networ
 
    The drop in 000400 comes mostly from bus lines 142, 290 and 137, which ZET now draws partly as straight hops across blocks; the smaller misses before it (295, 307, 308, 270) are mostly drawn that way too. Such stretches follow the shortest way by street instead (`misses-<feed>.geojson` lists them).
 2. Cut the pieces, with IDs that stay the same across feeds (`analytics/pieces.py`): built. Pieces last as long as the saved map.
-3. Time rides at the piece boundaries in the nightly job: built, to be checked on the first real days, above all bus positions against the redrawn shapes (`streets.redrawn_off_route` in `summary.json`). Watch its memory: the limit is 2 GB.
+3. Time rides at the piece boundaries in the nightly job: done, first run on 2026-12-30 (16 and 23 to 25 December, peak 1.4 GB of 2 GB). About 7,500 pieces cover 99.7% of the route length; 40% of the bus pieces and 90% of the tram pieces are shared by lines. On 23 December:
+   - Median rides per day, by street length: tram 171 per stop-to-stop segment, 200 per piece; bus 22 and 27.
+   - Time lost comes out 29% higher than stop to stop (1,224 against 952 vehicle-hours). Pieces cover 10% more vehicle time, and most of the rest is probably that slow and fast stretches no longer cancel out within a segment. Don't compare totals between the views.
+   - On redrawn shapes 13% of positions are off route, against 10% overall. Lines 290 and 137 are followed along their whole length, but only about half of line 142's distance is timed, so its redrawn way is probably wrong somewhere.
+   - Unnamed streets made `streets.geojson` invalid JSON. Fixed, and `streets-2` makes the nightly job redo those four days.
 4. Add a "Stop to stop / Streets" switch and a line filter to the dashboard: built, tested on made-up days only. Stop to stop stays the default until enough days have street pieces.
-5. Reprocess past days from the raw archive. The nightly job gets to most of them by itself while it redoes days with old lane tags, a few per night.
+5. Reprocess past days from the raw archive. The nightly job does this by itself for days in its 28-day window that lack current pieces, oldest first so that free-flow baselines build up, up to 4 per run.
 
 ### Lane tags and dwell at signals
 
