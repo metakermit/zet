@@ -1,6 +1,13 @@
-"""Nightly job: load ZET's current static GTFS, then process the service day that just ended.
+"""Nightly job: load ZET's current static GTFS, then process every recent service day that is still missing.
 
-    python -m analytics.nightly [--date YYYY-MM-DD] [--min-samples N]
+    python -m analytics.nightly [--limit N] [--look-back N] [--min-samples N]
+    python -m analytics.nightly --date YYYY-MM-DD     # (re)process just that day
+
+A day is missing when it has no derived/<date>/summary.json. Yesterday always
+gets a turn; the rest of the limit goes to older missing days, oldest first,
+because each day's free-flow baseline uses the days before it. Exits with
+status 1 if a day failed or yesterday has no data, so Render sends its
+cron-failure notification.
 
 Runs as a Render cron job against the R2 bucket (ARCHIVE_S3_* variables), or
 locally against data/. Schedule it after 06:00 Europe/Zagreb: a service day's
@@ -9,40 +16,105 @@ pings run until 06:00 the next morning.
 
 import argparse
 import os
+import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import LOCAL_TZ
 from . import store as stores
-from .process_day import print_summary, process_day
-from .static_gtfs import build, download
+from .process_day import EXIT_NO_DATA
+
+LOOK_BACK_DAYS = 28
+MAX_DAYS_PER_RUN = 4  # ~4 min each
+
+
+def missing_days(store, yesterday, look_back):
+    """Service days from the last look_back days (ending yesterday) without a summary, oldest first."""
+    done = {m[1] for k in store.list("derived/") if (m := re.fullmatch(r"derived/([\d-]{10})/summary\.json", k))}
+    days = (f"{yesterday - timedelta(days=k):%Y-%m-%d}" for k in range(look_back - 1, -1, -1))
+    return [d for d in days if d not in done]
+
+
+def catch_up(missing, yesterday, limit, process):
+    """Process up to `limit` missing days; returns (processed, no_data, failed).
+
+    `process(day)` returns an exit code. Failed days and days without data don't
+    use up the limit, so a day that can never succeed doesn't hold up the others.
+    """
+    processed, no_data, failed = [], [], []
+    for day in missing:
+        # Keep the last place for yesterday.
+        room = limit - len(processed) - (yesterday in missing and day != yesterday)
+        if room <= 0:
+            continue
+        code = process(day)
+        (processed if code == 0 else no_data if code == EXIT_NO_DATA else failed).append(day)
+    return processed, no_data, failed
+
+
+def run_module(name, *args):
+    """Run an analytics module in its own process.
+
+    Memory is returned after each day, and a day that runs out of it (the
+    kernel kills the process) doesn't take the other days down with it.
+    """
+    root = Path(__file__).resolve().parent.parent
+    code = subprocess.run([sys.executable, "-m", f"analytics.{name}", *args], cwd=root).returncode
+    if code < 0:
+        print(f"analytics.{name} was killed by signal {-code}; signal 9 usually means out of memory",
+              file=sys.stderr, flush=True)
+    return code
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--date", help="service date, YYYY-MM-DD (default: yesterday in Zagreb)")
+    ap.add_argument("--date", help="process only this service date, YYYY-MM-DD, even if it was processed before")
+    ap.add_argument("--limit", type=int, default=MAX_DAYS_PER_RUN, help="most days to process in one run")
+    ap.add_argument("--look-back", type=int, default=LOOK_BACK_DAYS, help="how many days back to look for missing days")
     ap.add_argument("--min-samples", type=int, default=20, help="minimum traversals for a free-flow baseline")
     args = ap.parse_args()
-    date = args.date or f"{datetime.now(ZoneInfo(LOCAL_TZ)).date() - timedelta(days=1):%Y-%m-%d}"
+    if args.limit < 1 or args.look_back < 1:
+        ap.error("--limit and --look-back must be at least 1")
     started = time.monotonic()
 
     store = stores.from_env()
     if os.environ.get("RENDER") and isinstance(store, stores.FileStore):
         raise SystemExit("ARCHIVE_S3_* not set on this service; on Render the job must use the bucket")
-    print(f"store: {store.description}; service day {date}", flush=True)
+    print(f"store: {store.description}", flush=True)
 
     # Loading every night keeps one version per published feed, so each day is
     # matched against the schedule that was valid then. A failed download isn't
     # fatal: the day can still use a feed loaded earlier.
-    try:
-        build(download(), store)
-    except Exception as e:  # noqa: BLE001
-        print(f"warning: static GTFS update failed, using loaded versions: {e!r}", file=sys.stderr, flush=True)
+    if run_module("static_gtfs") != 0:
+        print("warning: static GTFS update failed, using loaded versions", file=sys.stderr, flush=True)
 
-    print_summary(process_day(store, date, args.min_samples))
+    def process(day):
+        print(f"== service day {day}", flush=True)
+        return run_module("process_day", day, "--min-samples", str(args.min_samples))
+
+    if args.date:
+        missing, yesterday = [args.date], args.date
+    else:
+        yesterday_date = datetime.now(ZoneInfo(LOCAL_TZ)).date() - timedelta(days=1)
+        yesterday = f"{yesterday_date:%Y-%m-%d}"
+        missing = missing_days(store, yesterday_date, args.look_back)
+        print(f"missing days: {', '.join(missing) or 'none'}", flush=True)
+    processed, no_data, failed = catch_up(missing, yesterday, args.limit, process)
+
+    waiting = [d for d in missing if d not in {*processed, *no_data, *failed}]
+    for label, days in [("processed", processed), ("no data archived", no_data), ("FAILED", failed),
+                        ("left for the next run", waiting)]:
+        if days:
+            print(f"{label}: {', '.join(days)}", flush=True)
     print(f"done in {time.monotonic() - started:.0f} s", flush=True)
+
+    if failed or yesterday in no_data:
+        raise SystemExit(f"{len(failed)} day(s) failed" if failed else
+                         f"nothing archived for {yesterday}: check the ingest worker and ZET's feed")
 
 
 if __name__ == "__main__":

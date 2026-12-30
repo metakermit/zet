@@ -10,11 +10,13 @@ for stop-to-stop segments.
 import argparse
 import io
 import json
+import sys
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from . import LOCAL_TZ, METHOD_VERSION
 from . import store as stores
@@ -34,6 +36,8 @@ DEPART_M = 10.0           # a trip departs its first stop when it gets this far 
 FREE_FLOW_QUANTILE = 0.15
 FREE_FLOW_WINDOW_DAYS = 28
 
+EXIT_NO_DATA = 3          # exit status when the archive has nothing for the day
+
 
 def service_day_origin(service_date):
     """Epoch seconds of 'noon minus 12 h' local time, the zero point of GTFS times (DST-safe)."""
@@ -42,10 +46,15 @@ def service_day_origin(service_date):
     return noon.timestamp() - 12 * 3600
 
 
+class NoData(Exception):
+    """The archive holds nothing usable for the service day (as opposed to processing it failing)."""
+
+
 class Static:
-    def __init__(self, store, version):
+    def __init__(self, store, version, trip_ids):
+        """Tables of one feed version; stop_times only for trip_ids, since the full table is ~2 million rows."""
         self.version = version
-        read = lambda name: stores.read_parquet(store, f"gtfs/{version}/{name}.parquet")
+        read = lambda name, **kw: stores.read_parquet(store, f"gtfs/{version}/{name}.parquet", **kw)
         self.routes = read("routes").set_index("route_id")
         self.trips = read("trips").set_index("trip_id")
         self.stops = read("stops").set_index("stop_id")
@@ -53,7 +62,7 @@ class Static:
         self.segments = read("segments").set_index("segment_id")
         ps = read("pattern_stops").sort_values(["pattern_id", "idx"])
         self.pattern_stops = {pid: g.reset_index(drop=True) for pid, g in ps.groupby("pattern_id")}
-        self.stop_times = read("stop_times")
+        self.stop_times = read("stop_times", filters=[("trip_id", "in", set(trip_ids))])
 
     def dense(self, shape_id):
         return dense_shape(shape_id, self.shapes.at[shape_id, "wkb"])
@@ -239,14 +248,27 @@ def free_flow(store, today_trav, service_date, min_samples):
     day = datetime.strptime(service_date, "%Y%m%d")
     wanted = {f"derived/{day - timedelta(days=k):%Y-%m-%d}/traversals.parquet" for k in range(1, FREE_FLOW_WINDOW_DAYS)}
     keys = sorted(k for k in store.list("derived/") if k in wanted)
-    frames = [today_trav]
-    for _, body in stores.get_many(store, keys):
-        frames.append(pd.read_parquet(io.BytesIO(body), columns=["segment_id", "running_s", "max_gap_s", "method_version"]))
-    all_trav = pd.concat(frames, ignore_index=True)
-    good = all_trav[(all_trav["max_gap_s"] <= MAX_GAP_S) & (all_trav["method_version"] == METHOD_VERSION)]
-    g = good.groupby("segment_id")["running_s"]
+
+    # The window is ~4 million rows. Keep only a segment number and a float32 per
+    # usable row, one day at a time, so it takes tens of MB instead of over 1 GB.
+    segment_no = {}
+    codes, seconds = [], []
+
+    def add(df):
+        df = df[(df["max_gap_s"] <= MAX_GAP_S) & (df["method_version"] == METHOD_VERSION)]
+        day_codes, segments = pd.factorize(df["segment_id"])
+        numbers = np.array([segment_no.setdefault(s, len(segment_no)) for s in segments], dtype=np.int32)
+        codes.append(numbers[day_codes])
+        seconds.append(df["running_s"].to_numpy(dtype=np.float32))
+
+    add(today_trav)
+    columns = ["segment_id", "running_s", "max_gap_s", "method_version"]
+    for _, body in stores.get_many(store, keys, chunk=4):
+        add(pq.read_table(io.BytesIO(body), columns=columns).to_pandas())
+    g = pd.Series(np.concatenate(seconds)).groupby(np.concatenate(codes))
     ff = pd.DataFrame({"free_flow_s": g.quantile(FREE_FLOW_QUANTILE), "ff_samples": g.size()})
-    return ff[ff["ff_samples"] >= min_samples], len(frames)
+    ff.index = pd.Index(list(segment_no), name="segment_id", dtype=object)[ff.index]
+    return ff[ff["ff_samples"] >= min_samples], len(codes)
 
 
 def headway_cv(cross, routes):
@@ -371,13 +393,14 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
 def process_day(store, date, min_samples=20):
     """Process service day `date` (YYYY-MM-DD) and write derived/<date>/; returns the summary."""
     service_date = date.replace("-", "")
-    static = Static(store, version_for(store, service_date))
-    print(f"static feed {static.version}")
     pings, coverage = read_pings(store, service_date)
     print(f"{coverage['snapshots']} snapshots, {len(pings)} usable pings")
     if pings.empty:
-        raise SystemExit(f"no pings for service day {date}: {coverage['snapshots']} snapshots in {store.description} "
-                         f"for it; is the archive running, and does it cover that day?")
+        raise NoData(f"no pings for service day {date}: {coverage['snapshots']} snapshots in {store.description} "
+                     f"for it; is the archive running, and does it cover that day?")
+    trip_ids = pings["trip_id"].unique()
+    static = Static(store, version_for(store, service_date, trip_ids), trip_ids)
+    print(f"static feed {static.version}")
 
     trav, cross, km, stats = process_trips(pings, static, service_date)
     trav["method_version"] = METHOD_VERSION
@@ -399,7 +422,11 @@ def main():
     args = ap.parse_args()
     store = stores.from_env()
     print(f"store: {store.description}")
-    print_summary(process_day(store, args.date, args.min_samples))
+    try:
+        print_summary(process_day(store, args.date, args.min_samples))
+    except NoData as e:
+        print(e, file=sys.stderr)
+        sys.exit(EXIT_NO_DATA)
 
 
 if __name__ == "__main__":
