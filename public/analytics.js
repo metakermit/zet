@@ -55,7 +55,7 @@ function modeMatches(f) {
 }
 
 // Tags come from OpenStreetMap; days processed before tagging have none.
-const LANES = { separated: 'Separated', partial: 'Partly / painted lane', mixed: 'Mixed traffic', unknown: 'Unknown' };
+const LANES = { separated: 'Separated', reserved: 'Painted lane', partial: 'Partly separated', mixed: 'Mixed traffic', unknown: 'Unknown' };
 const lanesOf = (f) => f.properties.separation || 'unknown';
 const lanesMatch = (f) => $('lanes').value === 'all' || $('lanes').value === lanesOf(f);
 // Dwell with a signal just ahead: could be boarding or a queue at the light.
