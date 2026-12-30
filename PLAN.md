@@ -117,7 +117,7 @@ Update this section when something here changes; it is where to look before pick
 
 **Running on Render:** the web service, the ingest worker and the nightly job, with the archive and all outputs in R2. Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types.
 
-**Not built:** Postgres + PostGIS tables, 200 m street pieces, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
+**Not built:** Postgres + PostGIS tables, a dashboard view of the 200 m street pieces (the nightly job times rides on them), and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
 ### Known data gaps
 
