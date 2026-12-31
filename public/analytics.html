@@ -208,11 +208,12 @@
             .filters details .fields:last-child { margin-top: 0; padding-bottom: 16px; padding-top: 12px; }
             .period { font-size: 14px; }
             /* Headline first, then the map, then the worst segments. */
-            .top-row { flex-direction: column; gap: 16px; }
+            .top-row { flex-direction: column; align-items: stretch; gap: 16px; }
             .side { display: contents; }
             .side-hero, .side-worst { padding: 18px 16px; border-radius: 4px; background: #FFFFFF; overflow: hidden; }
             .side-hero { order: 1; }
-            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; border: 0; background: #FFFFFF; display: flex; flex-direction: column; }
+            /* The map runs from edge to edge of the screen; what's around it keeps the page margin. */
+            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; margin: 0 -16px; border: 0; border-radius: 0; background: #FFFFFF; display: flex; flex-direction: column; }
             .side-worst { order: 3; }
             .hero { margin: -18px -16px 0; }
             .hero-num { font-size: 56px; }
