@@ -2,6 +2,9 @@
 // Sums cover all included days; dividing by dayCount gives the per-day figures shown.
 // A segment runs from stop to stop, or in the streets view is a ~200 m piece of street that lines share.
 // Per-segment hourly sums: h[hour] = [n, duration, dwell, stopped, running, lost, delayGrowth, dwellAtSignal] (seconds).
+
+import { dateRangePicker } from './date-range.js';
+
 const N = 0, DUR = 1, DWELL = 2, STOPPED = 3, RUNNING = 4, LOST = 5, GROWTH = 6, DWELL_SIGNAL = 7;
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const SEQ = [1, 2, 3, 4, 5].map((i) => css(`--seq-${i}`));
@@ -607,6 +610,8 @@ function showEmpty(message) {
 }
 
 let processed = []; // newest first
+let dates = null; // the date picker
+const MAX_RANGE_DAYS = 100; // the API's limit (src/analytics-range.js)
 let request = 0;
 
 function fillLines() {
@@ -622,13 +627,6 @@ async function load() {
     const from = $('day-from').value, to = $('day-to').value;
     const current = ++request; // a slow answer must not replace a newer selection
     for (const b of $('presets').children) b.setAttribute('aria-pressed', to === processed[0] && from === presetStart(+b.dataset.days));
-    if (!from || !to || from > to) {
-        document.body.classList.remove('loading');
-        summary = null;
-        $('period').textContent = 'The first day must be on or before the last day.';
-        showEmpty('Choose a valid date range.');
-        return;
-    }
     document.body.classList.add('loading');
     $('period').textContent = 'Loading…';
     try {
@@ -698,12 +696,9 @@ async function init() {
         return;
     }
     processed = days;
-    for (const id of ['day-from', 'day-to']) {
-        $(id).min = days[days.length - 1];
-        $(id).max = days[0];
-        $(id).value = days[0];
-        $(id).onchange = load;
-    }
+    for (const id of ['day-from', 'day-to']) $(id).value = days[0];
+    dates = dateRangePicker({ button: $('dates'), from: $('day-from'), to: $('day-to'), days, maxDays: MAX_RANGE_DAYS, onChange: load });
+    $('dates').disabled = false;
     $('types').onchange = load;
     $('line').onchange = load;
     $('view').onchange = () => {
@@ -714,6 +709,7 @@ async function init() {
         b.onclick = () => {
             $('day-from').value = presetStart(+b.dataset.days);
             $('day-to').value = processed[0];
+            dates.show();
             load();
         };
     }

@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Roboto+Serif:wght@400;500&display=swap">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
     <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="date-range.css">
     <style>
         :root {
             /* where the time goes */
@@ -31,8 +32,9 @@
         .fields + .fields { margin-top: 12px; }
         .filters summary { display: none; }
         .fields { display: flex; flex-wrap: wrap; gap: 12px; }
-        .fields label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; min-width: 132px; font-size: 14px; color: var(--ink-2); }
-        .fields select, .fields input {
+        .fields label, .fields .field { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; min-width: 132px; font-size: 14px; color: var(--ink-2); }
+        .fields .field { flex: 2 1 230px; }
+        .fields select, .fields .date-button {
             width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 4px;
             background: #FFFFFF; color: var(--ink); font-size: 16px; font-weight: 500;
         }
@@ -270,8 +272,10 @@
         <details id="more-filters" open>
                 <summary><span id="filter-summary">Filters</span><b>Change</b></summary>
                 <div class="fields">
-                    <label>First day <input type="date" id="day-from" required></label>
-                    <label>Last day <input type="date" id="day-to" required></label>
+                    <div class="field"><span id="dates-label">Dates</span>
+                        <button type="button" class="date-button" id="dates" aria-labelledby="dates-label dates" disabled>Choose dates</button>
+                        <input type="hidden" id="day-from"><input type="hidden" id="day-to">
+                    </div>
                     <label>Day type
                         <select id="types">
                             <option value="weekday,saturday,sunday,holiday">All days</option>
@@ -392,6 +396,6 @@
     <footer>Map, lane and signal data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors</footer>
 </main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="analytics.js"></script>
+<script type="module" src="analytics.js"></script>
 </body>
 </html>
