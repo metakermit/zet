@@ -249,11 +249,12 @@ Lane and signal data © OpenStreetMap contributors, [ODbL](https://www.openstree
 
 ### Street pieces shared by lines
 
-Stop-to-stop segments only combine lines that stop at the same two platforms. Street pieces of about 200 m combine all trams, or all buses, going the same way along a street. The nightly job makes them once per feed version (`python -m analytics.streets`) and then times every ride on them, next to the stop-to-stop figures. The dashboard doesn't show them yet.
+Stop-to-stop segments only combine lines that stop at the same two platforms. Street pieces of about 200 m combine all trams, or all buses, going the same way along a street. The nightly job makes them once per feed version (`python -m analytics.streets`) and then times every ride on them, next to the stop-to-stop figures.
 
 1. Every ZET route shape is matched to one saved copy of OpenStreetMap's streets and tram tracks. Where ZET draws a shape as straight hops across blocks, the shortest way by street between the ends of each hop is used, and vehicles are followed along that.
 2. The streets used are cut into pieces (`analytics/pieces.py`). Existing pieces never change: a new feed only adds pieces for streets no line used before. A new map (`python -m analytics.osm --new-map`) starts over, and past days then need reprocessing.
 3. `derived/<date>/` gets `street_traversals.parquet` (one row per ride and piece), `streets.geojson` (hourly sums per piece, laid out like `segments.geojson`) and `street_lines.json` (the same sums per line). A ride over part of a piece counts as that part in `n`. There is no schedule per piece, so delay growth is 0. Free flow is the 15th percentile of the time per metre.
+4. `street_sums.bin.gz` holds the same hourly sums per piece and line in a compact form (`analytics/street_sums.py`), so that the web service can add up weeks quickly; `streets/<map_date>/pieces.geojson` has the geometry and names. The nightly job converts days that lack the file from their existing results. If any day in a range lacks it, the web service falls back to the GeoJSON, which is slower.
 
 Files in `streets/<map_date>/`:
 

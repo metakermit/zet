@@ -1,10 +1,12 @@
 import { DAY_TYPES, dayType, datesBetween, holidayName } from './day-types.js';
+import { loadStreets } from './street-sums.js';
 
 // Combines the nightly job's per-day outputs into one summary + GeoJSON of the same shape as a
 // single day's. All values are sums over the included days; `range.included.length` turns them
 // into per-day averages. Nothing here is written back: derived/<date>/ stays the only source.
 
 export const MAX_RANGE_DAYS = 100;
+const SUMMARY_CONCURRENCY = 8; // 0.2 MB each
 const FETCH_CONCURRENCY = 2; // a day's GeoJSON is a few MB; the web service has 512 MB
 const PARTIAL_DAY_SHARE = 0.7; // fewer snapshots than this share of the range's median: incomplete day
 
@@ -154,9 +156,10 @@ function forLine(features, byPiece = {}) {
 /**
  * from, to: YYYY-MM-DD, inclusive. types: day types to include. available: all processed days.
  * view: 'segments' (stop to stop) or 'streets' (~200 m pieces shared by lines); line: only that line's rides (streets only).
- * getJson(key): parsed object from the archive.
+ * getJson(key): parsed object from the archive. get(key): its bytes, for the compact street files; without it, or
+ * while a day has none, the days' GeoJSON is added up instead, which gives the same but takes much longer.
  */
-export async function loadRange({ from, to, types = DAY_TYPES, available, getJson, view = 'segments', line = null }) {
+export async function loadRange({ from, to, types = DAY_TYPES, available, getJson, get, view = 'segments', line = null }) {
     const processed = new Set(available);
     const wanted = datesBetween(from, to).filter((d) => types.includes(dayType(d)));
     // Dates outside the archive's lifetime were never expected, so they aren't "missing".
@@ -164,7 +167,7 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
     const last = available.reduce((a, b) => (a > b ? a : b), '');
     const missing = wanted.filter((d) => !processed.has(d) && d > first && d < last);
 
-    const all = await mapLimit(wanted.filter((d) => processed.has(d)), FETCH_CONCURRENCY, async (day) => {
+    const all = await mapLimit(wanted.filter((d) => processed.has(d)), SUMMARY_CONCURRENCY, async (day) => {
         const summary = await getJson(`derived/${day}/summary.json`);
         const usable = view === 'streets' ? summary.streets && streetSummary(summary) : summary;
         return { day, summary: usable, method: usable?.method_version };
@@ -190,6 +193,17 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
     };
     if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };
 
+    const done = (features) => ({
+        range,
+        summary: mergeSummaries(included.map((d) => d.summary)),
+        segments: { type: 'FeatureCollection', features },
+    });
+    if (view === 'streets' && get) {
+        const mapDate = method.split('/')[1]; // see Pieces.version in analytics/pieces.py
+        const features = await loadStreets({ days: included.map((d) => d.day), mapDate, line, get });
+        if (features) return done(features);
+    }
+
     // Fetch in parallel but add in date order, dropping each day once it's added.
     const segments = new Map();
     const atOnce = view === 'streets' ? 1 : FETCH_CONCURRENCY; // those files are about twice the size
@@ -201,10 +215,5 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
             }));
         for (const features of batch) addFeatures(segments, features);
     }
-    const features = [...segments.values()].map(({ feature, h }) => ({ ...feature, properties: { ...feature.properties, h } }));
-    return {
-        range,
-        summary: mergeSummaries(included.map((d) => d.summary)),
-        segments: { type: 'FeatureCollection', features },
-    };
+    return done([...segments.values()].map(({ feature, h }) => ({ ...feature, properties: { ...feature.properties, h } })));
 }
