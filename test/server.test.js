@@ -7,9 +7,10 @@ import { createServer } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ZagrebGTFSClient from '../src/index.js';
+import { snapshotKey } from '../src/snapshot-key.js';
 import { encodeFeed, FEED } from './feed.js';
 
 const client = new ZagrebGTFSClient();
@@ -93,6 +94,20 @@ test('with LIVE_FEED_SOURCE=archive the map shows the collector\'s newest snapsh
     await writeFile(join(server.dir, 'live/latest.pb.gz'), gzipSync(next));
     assert.deepEqual((await (await get()).json()).map((v) => v.id), ['v1']);
     assert.equal(server.requests(), 0);
+});
+
+test('the first visitor gets each vehicle\'s previous position from the archive', async (t) => {
+    const server = await startServer(t, (res) => res.end(feed), { latest: feed, env: { LIVE_FEED_SOURCE: 'archive' } });
+    const moved = { ...tram.vehicle, position: { latitude: 45.8125, longitude: 15.977 }, timestamp: nowS - 20 };
+    const earlier = encodeFeed(client.FeedMessage, { header: FEED.header, entity: [{ id: 'v1', vehicle: moved }, at(bus, nowS - 20)] });
+    for (const [body, seconds] of [[earlier, 18], [feed, 3]]) {
+        const path = join(server.dir, snapshotKey(new Date((nowS - seconds) * 1000)));
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, gzipSync(body));
+    }
+    const vehicles = await (await fetch(`${server.url}/api/vehicles`)).json();
+    assert.ok(Math.abs(vehicles[0].previous.latitude - 45.8125) < 1e-5);
+    assert.equal(vehicles[1].previous, undefined); // the bus stood still
 });
 
 test('with LIVE_FEED_SOURCE=archive and no snapshot the map gets an error, still without asking ZET', async (t) => {

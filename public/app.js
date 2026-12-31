@@ -35,7 +35,7 @@ function matches(v) {
 // The feed has no direction of travel, so take it from the last move of at least a few metres.
 function track(v) {
     const { latitude: lat, longitude: lon, bearing } = v.position;
-    const seen = tracks.get(v.id);
+    const seen = tracks.get(v.id) ?? (v.previous && { lat: v.previous.latitude, lon: v.previous.longitude, heading: null });
     let heading = seen?.heading ?? null;
     if (bearing) heading = bearing;
     else if (seen) {
@@ -85,6 +85,8 @@ function renderMarkers() {
         const heading = track(v);
         const selected = v.id === state.selected;
         const key = `${v.type} ${labelOf(v)} ${selected} ${heading == null ? '' : Math.round(heading / 10)}`;
+        // A vehicle new to the page starts where it was one snapshot ago, so it moves right away.
+        if (v.previous && !markers.has(v.id)) motion.report(v.id, [v.previous.latitude, v.previous.longitude], performance.now());
         const position = motion.report(v.id, [v.position.latitude, v.position.longitude], performance.now(), !reducedMotion.matches);
         let marker = markers.get(v.id);
         if (!marker) {
