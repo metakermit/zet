@@ -18,7 +18,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-from . import LOCAL_TZ, METHOD_VERSION, osm, pieces
+from . import LOCAL_TZ, METHOD_VERSION, osm, pieces, street_sums
 from . import store as stores
 from .day_types import day_type as day_type_of
 from .geo import dense_shape, locate_stops_on_shape, to_metric
@@ -508,8 +508,11 @@ def write_streets(store, out, service_date, static, streets, min_samples):
     store.put(f"{out}/streets.geojson", json.dumps({"type": "FeatureCollection", "features": features}, ensure_ascii=False,
                                                    allow_nan=False, separators=(",", ":")).encode())
     # The same sums per line, for looking at a single line.
-    store.put(f"{out}/street_lines.json", json.dumps(
-        {line: rows(g.droplevel("line")) for line, g in by_line.groupby(level="line")}, allow_nan=False, separators=(",", ":")).encode())
+    per_line = {line: rows(g.droplevel("line")) for line, g in by_line.groupby(level="line")}
+    store.put(f"{out}/street_lines.json", json.dumps(per_line, allow_nan=False, separators=(",", ":")).encode())
+    # And once more in a form that the web service can add up quickly.
+    store.put(f"{out}/{street_sums.NAME}", street_sums.encode(
+        per_line, {f["properties"]["id"]: f["properties"]["free_flow_s"] for f in features}))
     return {"method_version": method, "map_date": static.pieces.date, "pieces_observed": len(features), **streets.stats,
             "traversals": len(df), "traversals_good": len(good),
             "free_flow": {"pieces": len(ff), "min_samples": min_samples, "window_days_found": ff_days},

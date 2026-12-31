@@ -127,6 +127,10 @@ def main():
     if run_module("streets") != 0:
         print("warning: cutting streets into pieces failed, processing without them", file=sys.stderr, flush=True)
 
+    # Quick: rewrites existing results. Without it the dashboard only loads more slowly.
+    if run_module("street_sums") != 0:
+        print("warning: compact street files failed, the streets view will load slowly", file=sys.stderr, flush=True)
+
     def process(day):
         print(f"== service day {day}", flush=True)
         return run_module("process_day", day, "--min-samples", str(args.min_samples))

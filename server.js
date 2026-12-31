@@ -128,6 +128,7 @@ function rangeBody({ from, to, types, view, line }) {
             from, to, types, view, line,
             available: await processedDays(),
             getJson: async (k) => JSON.parse(await archive.get(k)),
+            get: (k) => archive.get(k),
         })))));
         rangeQueue = load.catch(() => {});
         rangesLoading.set(key, load.finally(() => rangesLoading.delete(key)));
