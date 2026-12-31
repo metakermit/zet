@@ -138,7 +138,13 @@
         .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; }
         .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
         .card-head span { font-size: 15px; white-space: nowrap; }
-        .hours { display: flex; align-items: flex-end; height: 170px; border-bottom: 1px solid var(--border); }
+        /* Room on the left for the scale's labels, and above for the top one. */
+        .hours-chart { padding: 8px 0 0 46px; }
+        .hours-plot { position: relative; }
+        .hours-scale { position: absolute; inset: 0; pointer-events: none; }
+        .hours-scale span { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+        .hours-scale b { position: absolute; right: 100%; top: 0; transform: translateY(-50%); margin-right: 6px; font-size: 13px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+        .hours { position: relative; display: flex; align-items: flex-end; height: 170px; border-bottom: 1px solid var(--border); }
         .hours button { flex: 1; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: transparent; display: flex; align-items: flex-end; }
         .hours i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: var(--blue); }
         .hours .out i { background: var(--seq-1); }
@@ -350,8 +356,11 @@
         <div class="grid3">
             <section class="card">
                 <div class="card-head"><h2>When time is lost</h2><span id="hours-read"></span></div>
-                <div>
-                    <div class="hours" id="hours"></div>
+                <div class="hours-chart">
+                    <div class="hours-plot">
+                        <div class="hours-scale" id="hours-scale" aria-hidden="true"></div>
+                        <div class="hours" id="hours"></div>
+                    </div>
                     <div class="hours-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span></div>
                 </div>
             </section>
