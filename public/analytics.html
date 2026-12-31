@@ -217,15 +217,16 @@
             .top-row { flex-direction: column; align-items: stretch; gap: 16px; }
             .side { display: contents; }
             .side-hero, .side-worst { padding: 18px 16px; border-radius: 4px; background: #FFFFFF; overflow: hidden; }
-            .side-hero { order: 1; }
-            /* The map runs from edge to edge of the screen; what's around it keeps the page margin. */
-            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; margin: 0 -16px; border: 0; border-radius: 0; background: #FFFFFF; display: flex; flex-direction: column; }
+            /* The blue block and the map run from edge to edge of the screen; the cards they sit in keep the page margin. */
+            .side-hero { order: 1; overflow: visible; }
+            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; border: 0; overflow: visible; background: #FFFFFF; display: flex; flex-direction: column; }
             .side-worst { order: 3; }
-            .hero { margin: -18px -16px 0; }
+            .hero { margin: -18px -32px 0; }
+            .hero-text { padding: 20px 36px; }
             .hero-num { font-size: 56px; }
             .map-metrics { position: static; padding: 13px 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
             .map-metrics button { flex: 1 0 auto; padding: 0 12px; }
-            #map { position: relative; inset: auto; height: 330px; }
+            #map { position: relative; inset: auto; height: 330px; margin: 0 -16px; }
             .legend { position: static; padding: 12px 16px; border-bottom: 1px solid var(--line); border-radius: 0; gap: 6px; }
             .legend .steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
             .legend .step { flex-direction: column; align-items: stretch; gap: 4px; font-size: 13px; line-height: 1.2; }
