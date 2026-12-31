@@ -403,7 +403,7 @@ function renderVehicles() {
     const series = typed.length ? VEHICLE_TYPES : [{ key: 'vehicles', name: 'Vehicles', color: 'var(--running)' }];
     // t is minutes since the service date's midnight, so service after midnight continues past 24:00.
     const data = typed.length ? typed : summary.vehicles_per_minute;
-    const untyped = range.without_vehicle_types;
+    const untyped = range.without_vehicle_types ?? []; // missing from an older API, as in a pull request preview
     $('vpm-key').innerHTML = typed.length
         ? series.map((s) => `<span><i class="swatch" style="background:${s.color}"></i>${s.name}</span>`).join('') : '';
     $('vpm-note').textContent = !untyped.length ? ''
