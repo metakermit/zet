@@ -32,6 +32,39 @@ services:
       - key: ARCHIVE_S3_SECRET_ACCESS_KEY
         sync: false
 
+  # Previews of public/ for pull requests: a link on each one that changes it. Free, and holds no
+  # credentials, so code that isn't merged never runs next to the bucket's keys. The data comes from
+  # the deployed zet-web, so API changes in a pull request don't show here.
+  # zet-previews itself shows public/ on main; nobody needs to visit it.
+  - type: web
+    name: zet-previews
+    runtime: static
+    buildCommand: echo "public/ is served as it is"
+    staticPublishPath: ./public
+    previews:
+      generation: automatic
+    buildFilter:
+      paths:
+        - public/**
+    envVars:
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+    headers:
+      - path: /*
+        name: X-Robots-Tag
+        value: noindex
+    # Same paths as server.js. Existing files win, then the first match.
+    routes:
+      - type: rewrite
+        source: /api/*
+        destination: https://zet-web.onrender.com/api/*
+      - type: rewrite
+        source: /analytics
+        destination: /analytics.html
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
   # Nightly: loads the static GTFS the collector copied to the bucket (new versions only), then processes
   # missing service days, yesterday included, from raw/ into derived/<date>/ in the bucket.
   # Schedule is UTC; 05:30 UTC is after 06:00 Zagreb in winter and summer, when

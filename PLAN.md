@@ -45,6 +45,7 @@ Vercel can't run an always-on process. Background options there are time-limited
 |---|---|---|
 | Live map + dashboard + API | Render web service | The existing Express app |
 | Collector | Cloudflare Worker + Durable Object | Polls ZET on the object's alarm; writes to R2 through a binding |
+| Pull request previews | Render static site (free) | `public/` only, with the deployed API |
 | Nightly processing | Render cron job | Billed per minute while it runs |
 | Database | Render Postgres | PostGIS enabled; not created yet |
 | Raw archive | Cloudflare R2 | Render has no object storage |
@@ -121,6 +122,8 @@ Built into the existing app: MapLibre / deck.gl with segments coloured by vehicl
 Update this section when something here changes; it is where to look before picking up work.
 
 **Running on Render:** the web service and the nightly job, with the archive and all outputs in R2. **Running on Cloudflare:** the collector, since 2026-12-30 17:35 UTC. It replaced the Render ingest worker after five days without recording (below). Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types, by stop-to-stop segment or by street piece with lines combined.
+
+**Pull request previews** ([#24](https://github.com/metakermit/zet/issues/24)): `zet-previews` in `render.yaml`, created by Render once that is merged. Not yet tried on a real pull request.
 
 **Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
