@@ -9,6 +9,7 @@ import { DAY_TYPES, isDate } from './src/day-types.js';
 import { checkFreshness } from './src/freshness.js';
 import { archiveFeed, directFeed, liveFeedSource, ZET_FEED_URL } from './src/live-feed.js';
 import { feedConfig } from './src/polite-feed.js';
+import { earlierInArchive, withPrevious } from './src/previous-positions.js';
 import { createCachedLoader, createRouteTypes, dropStale, vehicleType } from './src/vehicles.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -49,7 +50,9 @@ console.log(`live feed: ${feedSource === 'archive' ? `newest snapshot in ${archi
 
 // Visitors share one read per CACHE_TTL_MS; if it fails they get the last positions.
 const CACHE_TTL_MS = parseInt(process.env.CACHE_TTL_MS || '5000', 10);
-const getVehicles = createCachedLoader(loadVehicles, CACHE_TTL_MS);
+const getVehicles = createCachedLoader(withPrevious(loadVehicles, feedSource === 'archive'
+    ? { findEarlier: earlierInArchive(archive, decodeVehicles, { prefix: process.env.ARCHIVE_PREFIX || 'raw' }) }
+    : {}), CACHE_TTL_MS);
 let vehiclesFailure = null;
 
 app.get('/api/vehicles', async (req, res) => {
