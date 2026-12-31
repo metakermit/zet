@@ -142,7 +142,13 @@
         .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; }
         .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
         .card-head span { font-size: 15px; white-space: nowrap; }
-        .hours { display: flex; align-items: flex-end; height: 170px; border-bottom: 1px solid var(--border); }
+        /* Room on the left for the scale's labels, and above for the top one. */
+        .hours-chart { padding: 8px 0 0 46px; }
+        .hours-plot { position: relative; }
+        .hours-scale { position: absolute; inset: 0; pointer-events: none; }
+        .hours-scale span { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+        .hours-scale b { position: absolute; right: 100%; top: 0; transform: translateY(-50%); margin-right: 6px; font-size: 13px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+        .hours { position: relative; display: flex; align-items: flex-end; height: 170px; border-bottom: 1px solid var(--border); }
         .hours button { flex: 1; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: transparent; display: flex; align-items: flex-end; }
         .hours i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: var(--blue); }
         .hours .out i { background: var(--seq-1); }
@@ -212,17 +218,19 @@
             .filters details .fields:last-child { margin-top: 0; padding-bottom: 16px; padding-top: 12px; }
             .period { font-size: 14px; }
             /* Headline first, then the map, then the worst segments. */
-            .top-row { flex-direction: column; gap: 16px; }
+            .top-row { flex-direction: column; align-items: stretch; gap: 16px; }
             .side { display: contents; }
             .side-hero, .side-worst { padding: 18px 16px; border-radius: 4px; background: #FFFFFF; overflow: hidden; }
-            .side-hero { order: 1; }
-            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; border: 0; background: #FFFFFF; display: flex; flex-direction: column; }
+            /* The blue block and the map run from edge to edge of the screen; the cards they sit in keep the page margin. */
+            .side-hero { order: 1; overflow: visible; }
+            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; border: 0; overflow: visible; background: #FFFFFF; display: flex; flex-direction: column; }
             .side-worst { order: 3; }
-            .hero { margin: -18px -16px 0; }
+            .hero { margin: -18px -32px 0; }
+            .hero-text { padding: 20px 36px; }
             .hero-num { font-size: 56px; }
             .map-metrics { position: static; padding: 13px 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
             .map-metrics button { flex: 1 0 auto; padding: 0 12px; }
-            #map { position: relative; inset: auto; height: 330px; }
+            #map { position: relative; inset: auto; height: 330px; margin: 0 -16px; }
             .legend { position: static; padding: 12px 16px; border-bottom: 1px solid var(--line); border-radius: 0; gap: 6px; }
             .legend .steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
             .legend .step { flex-direction: column; align-items: stretch; gap: 4px; font-size: 13px; line-height: 1.2; }
@@ -353,8 +361,11 @@
         <div class="grid3">
             <section class="card">
                 <div class="card-head"><h2>When time is lost</h2><span id="hours-read"></span></div>
-                <div>
-                    <div class="hours" id="hours"></div>
+                <div class="hours-chart">
+                    <div class="hours-plot">
+                        <div class="hours-scale" id="hours-scale" aria-hidden="true"></div>
+                        <div class="hours" id="hours"></div>
+                    </div>
                     <div class="hours-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span></div>
                 </div>
             </section>

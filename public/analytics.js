@@ -334,15 +334,28 @@ function renderTotals(rows) {
 }
 
 // Time lost in each hour of the day. All hours are drawn; those outside the chosen hours are paler.
+// A round top value for an axis of time, at or above the largest bar, with labels at zero, half and top.
+// Hours from one hour up, minutes below. Tops are 1, 2, 4, 5 or 10 times a power of ten, so half is round too.
+function timeScale(maxSeconds) {
+    const [size, unit] = maxSeconds >= 3600 ? [3600, 'h'] : [60, 'min'];
+    const most = Math.max(maxSeconds / size, unit === 'min' ? 2 : 1);
+    const power = 10 ** Math.floor(Math.log10(most));
+    const round = [1, 2, 4, 5, 10].find((step) => step * power >= most - 1e-9) * power;
+    const top = unit === 'min' ? Math.min(round, 60) : round;
+    const label = (v) => (v ? `${v.toLocaleString('en', { maximumFractionDigits: 2 })} ${unit}` : '0');
+    return { top: top * size, ticks: [0, top / 2, top].map((v) => ({ seconds: v * size, label: label(v) })) };
+}
+
 function renderHours() {
     hourly = new Array(24).fill(0);
     for (const f of features) {
         if (!modeMatches(f) || !lanesMatch(f)) continue;
         for (const [h, row] of Object.entries(f.properties.h)) hourly[+h % 24] += row[LOST] / dayCount;
     }
-    const max = Math.max(...hourly, 1);
+    const scale = timeScale(Math.max(...hourly));
+    $('hours-scale').innerHTML = scale.ticks.map((t) => `<span style="bottom:${(100 * t.seconds) / scale.top}%"><b>${t.label}</b></span>`).join('');
     $('hours').innerHTML = hourly.map((v, h) => `<button type="button" data-h="${h}" class="${inHours(h) ? '' : 'out'}"
-        aria-label="${hh(h)} to ${hh(h + 1)}, ${fmtMin(v)} lost"><i style="height:${((100 * v) / max).toFixed(1)}%"></i></button>`).join('');
+        aria-label="${hh(h)} to ${hh(h + 1)}, ${fmtMin(v)} lost"><i style="height:${((100 * v) / scale.top).toFixed(1)}%"></i></button>`).join('');
     const show = (h) => {
         for (const button of $('hours').children) button.classList.toggle('on', +button.dataset.h === h);
         $('hours-read').innerHTML = `${hh(h)}–${hh(h + 1)} <strong>${fmtMin(hourly[h])}</strong>`;
@@ -600,7 +613,7 @@ function showEmpty(message) {
     for (const layer of [segLayer, haloLayer, pinLayer]) layer.clearLayers();
     lines = new Map();
     for (const id of ['t-lost', 't-trav', 't-km']) $(id).textContent = '–';
-    for (const id of ['legend', 'detail', 'hero-what', 'split', 'split-legend', 'hours', 'hours-read', 'lanes-table', 'lanes-note', 'vpm-key', 'vpm', 'vpm-note', 'routes', 'routes-list', 'quality', 'quality-note']) $(id).replaceChildren();
+    for (const id of ['legend', 'detail', 'hero-what', 'split', 'split-legend', 'hours', 'hours-scale', 'hours-read', 'lanes-table', 'lanes-note', 'vpm-key', 'vpm', 'vpm-note', 'routes', 'routes-list', 'quality', 'quality-note']) $(id).replaceChildren();
     for (const id of ['detail', 'vpm-note', 'top-more', 'routes-more']) $(id).hidden = true;
     const li = document.createElement('li');
     li.className = 'empty';
