@@ -67,9 +67,14 @@ export function mergeSummaries(summaries) {
     const minutes = new Map();
     for (const s of summaries) {
         for (const m of s.vehicles_per_minute) {
-            const acc = minutes.get(m.t) ?? { t: m.t, minute: m.minute, total: 0, days: 0 };
+            const acc = minutes.get(m.t) ?? { t: m.t, minute: m.minute, total: 0, days: 0, trams: 0, buses: 0, typedDays: 0 };
             acc.total += m.vehicles;
             acc.days++;
+            if (m.trams != null) {
+                acc.trams += m.trams;
+                acc.buses += m.buses;
+                acc.typedDays++;
+            }
             minutes.set(m.t, acc);
         }
     }
@@ -99,7 +104,11 @@ export function mergeSummaries(summaries) {
             : null,
         // Mean over the days that have data for that minute, so a gap on one day doesn't look like fewer vehicles.
         vehicles_per_minute: [...minutes.values()].sort((a, b) => a.t - b.t)
-            .map((m) => ({ t: m.t, minute: m.minute, vehicles: round(m.total / m.days, 1) })),
+            .map((m) => ({
+                t: m.t, minute: m.minute, vehicles: round(m.total / m.days, 1),
+                // Only from days that count them apart, so these needn't add up to `vehicles`.
+                ...(m.typedDays && { trams: round(m.trams / m.typedDays, 1), buses: round(m.buses / m.typedDays, 1) }),
+            })),
         routes: [...byRoute.values()].map((rows) => ({
             ...rows[rows.length - 1],
             trips: sum(rows, (r) => r.trips),
@@ -160,6 +169,8 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
         without_streets: all.filter((d) => !d.summary).map((d) => d.day),
         // Processed without OpenStreetMap tags: no count of dwell near signals.
         untagged: included.filter((d) => !d.summary.osm).map((d) => d.day),
+        // Processed before trams and buses were counted apart.
+        without_vehicle_types: included.filter((d) => d.summary.vehicles_per_minute.some((m) => m.trams == null)).map((d) => d.day),
         partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
     };
     if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };

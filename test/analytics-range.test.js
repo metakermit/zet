@@ -73,6 +73,21 @@ test('loadRange keeps tags and signal dwell when only some days have them', asyn
     assert.deepEqual(r.range.untagged, ['2026-12-21', '2026-12-23']);
 });
 
+test('loadRange averages trams and buses over the days that count them apart', async () => {
+    const minute = (over) => ({ vehicles_per_minute: [{ t: 300, minute: '05:00', ...over }] });
+    const days = {
+        '2026-12-21': [summary(minute({ vehicles: 40 })), geo()],
+        '2026-12-22': [summary(minute({ vehicles: 30, trams: 10, buses: 20 })), geo()],
+        '2026-12-23': [summary(minute({ vehicles: 20, trams: 0, buses: 20 })), geo()],
+    };
+    const r = await loadRange({ from: '2026-12-21', to: '2026-12-23', ...archive(days) });
+    assert.deepEqual(r.summary.vehicles_per_minute, [{ t: 300, minute: '05:00', vehicles: 30, trams: 5, buses: 20 }]);
+    assert.deepEqual(r.range.without_vehicle_types, ['2026-12-21']);
+
+    const old = await loadRange({ from: '2026-12-21', to: '2026-12-21', ...archive(days) });
+    assert.deepEqual(old.summary.vehicles_per_minute, [{ t: 300, minute: '05:00', vehicles: 40 }]);
+});
+
 test('loadRange with holidays only, and with nothing', async () => {
     const holiday = await loadRange({ from: '2026-12-21', to: '2026-12-28', types: ['holiday'], ...archive(DAYS) });
     assert.deepEqual(holiday.range.included, [{ day: '2026-12-25', type: 'holiday', holiday: 'Christmas Day' }]);

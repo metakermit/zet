@@ -17,6 +17,9 @@
             --running: var(--blue);
             --stopped: var(--gold);
             --dwell: var(--green);
+            /* vehicle types, as on the line tiles: blue trams, black-on-white buses */
+            --tram: var(--blue);
+            --bus: var(--ink-2);
         }
         .page { max-width: 1560px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
         h1 { margin: 0; font-weight: 600; font-size: 40px; line-height: 1.05; }
@@ -114,6 +117,7 @@
         .swatch.stopped { background: var(--stopped); }
         .swatch.dwell { background: var(--dwell); }
         .split-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: var(--ink-2); }
+        .split-key:empty { display: none; }
         .split-table { width: 100%; border-collapse: collapse; font-size: 15px; }
         .split-table th { text-align: left; font-weight: 400; padding: 3px 0; }
         .split-table td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -376,7 +380,9 @@
             </section>
             <section class="card">
                 <h2>Vehicles in service<span class="all-lines"></span><span class="mean-day"></span></h2>
+                <div class="split-key" id="vpm-key"></div>
                 <div class="chart" id="vpm"></div>
+                <p class="note" id="vpm-note" hidden></p>
             </section>
         </div>
 

@@ -18,7 +18,7 @@ To argue for separation we also need a counterfactual. Each segment is tagged wi
 
 Other tracked metrics:
 
-- Vehicles in service per minute
+- Vehicles in service per minute, trams and buses apart
 - km driven
 - Punctuality against the static schedule
 - **Delay growth per segment** (delay at exit stop − delay at entry stop): pins lateness on the segment where it builds up
@@ -144,6 +144,7 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 - From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
 - 2 to 25 December all have current lane and signal tags and street pieces, since 30 December. Earlier days have neither.
+- Days processed before trams and buses were counted apart show only the total in the vehicle count graph. The nightly job reprocesses those within its look-back when it has room.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
 
 ### ZET stopped answering Render (25 December)

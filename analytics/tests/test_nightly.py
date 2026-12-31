@@ -50,6 +50,11 @@ def test_outdated_days(store):
     day("2026-12-29", static_feed_version="401", streets=None)
     assert nightly.outdated_days(store, date(2026, 12, 29), 3) == ["2026-12-28", "2026-12-29"]
 
+    day("2026-12-28", static_feed_version="401", streets=current, vehicles_per_minute=[{"t": 300, "vehicles": 3}])
+    day("2026-12-29", static_feed_version="401", streets=current,
+        vehicles_per_minute=[{"t": 300, "vehicles": 3, "trams": 1, "buses": 2}])
+    assert nightly.outdated_days(store, date(2026, 12, 29), 3) == ["2026-12-28"]
+
 
 class TestCatchUp:
     def run(self, missing, limit, codes=()):

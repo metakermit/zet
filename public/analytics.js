@@ -408,9 +408,24 @@ function renderLanes() {
             ? ` ${range.untagged.length} of ${dayCount} days were processed before signals were tagged, so the true figure is probably higher.` : ''}`;
 }
 
+const VEHICLE_TYPES = [
+    { key: 'trams', name: 'Trams', color: 'var(--tram)' },
+    { key: 'buses', name: 'Buses', color: 'var(--bus)' },
+];
+
 function renderVehicles() {
+    // Days processed before trams and buses were counted apart have only the total.
+    const typed = summary.vehicles_per_minute.filter((d) => d.trams != null);
+    const series = typed.length ? VEHICLE_TYPES : [{ key: 'vehicles', name: 'Vehicles', color: 'var(--running)' }];
     // t is minutes since the service date's midnight, so service after midnight continues past 24:00.
-    const data = summary.vehicles_per_minute.map((d) => ({ t: d.t, label: d.minute, v: d.vehicles }));
+    const data = typed.length ? typed : summary.vehicles_per_minute;
+    const untyped = range.without_vehicle_types ?? []; // missing from an older API, as in a pull request preview
+    $('vpm-key').innerHTML = typed.length
+        ? series.map((s) => `<span><i class="swatch" style="background:${s.color}"></i>${s.name}</span>`).join('') : '';
+    $('vpm-note').textContent = !untyped.length ? ''
+        : typed.length ? `Without ${fmtDays(untyped)}, where trams and buses haven't been counted separately yet.`
+            : "Trams and buses haven't been counted separately for this period yet.";
+    $('vpm-note').hidden = !untyped.length;
     const el = $('vpm');
     if (data.length < 2) {
         el.innerHTML = '<p class="empty">Not enough data yet.</p>';
@@ -418,22 +433,22 @@ function renderVehicles() {
     }
     const W = el.clientWidth || 400, H = 176, padL = 34, padB = 22, padT = 10;
     const t0 = data[0].t, t1 = data[data.length - 1].t;
-    const vMax = Math.max(...data.map((d) => d.v));
+    const vMax = Math.max(...data.flatMap((d) => series.map((s) => d[s.key])));
     const yMax = Math.ceil(vMax / 50) * 50 || 50;
     const x = (t) => padL + ((t - t0) / Math.max(1, t1 - t0)) * (W - padL - 4);
     const y = (v) => padT + (1 - v / yMax) * (H - padT - padB);
     // Break the line where minutes are missing (no service or no data) instead of bridging the gap.
-    const path = data.map((d, i) => `${i && d.t - data[i - 1].t <= 5 ? 'L' : 'M'}${x(d.t).toFixed(1)},${y(d.v).toFixed(1)}`).join('');
+    const path = (key) => data.map((d, i) => `${i && d.t - data[i - 1].t <= 5 ? 'L' : 'M'}${x(d.t).toFixed(1)},${y(d[key]).toFixed(1)}`).join('');
     const ticks = [0, yMax / 2, yMax];
     const hourTicks = [];
     for (let h = Math.ceil(t0 / 60); h * 60 <= t1; h += Math.max(1, Math.ceil((t1 - t0) / 60 / 6))) hourTicks.push(h);
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Vehicles in service per minute, at most ${Math.round(vMax)}" font-size="13">
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${series.map((s) => `${s.name} in service per minute, at most ${Math.round(Math.max(...data.map((d) => d[s.key])))}`).join('. ')}" font-size="13">
         ${ticks.map((v) => `<line x1="${padL}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/>
             <text x="${padL - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--ink-2)">${v}</text>`).join('')}
         ${hourTicks.map((h) => `<text x="${x(h * 60)}" y="${H - 4}" text-anchor="middle" fill="var(--ink-2)">${hh(h % 24)}</text>`).join('')}
-        <path d="${path}" fill="none" stroke="var(--blue)" stroke-width="2.5" stroke-linejoin="round"/>
+        ${series.map((s) => `<path d="${path(s.key)}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round"/>`).join('')}
         <line id="vpm-x" y1="${padT}" y2="${H - padB}" stroke="var(--border)" visibility="hidden"/>
-        <circle id="vpm-dot" r="5" fill="var(--blue)" stroke="#FFFFFF" stroke-width="2" visibility="hidden"/>
+        ${series.map((s) => `<circle class="vpm-dot" r="5" fill="${s.color}" stroke="#FFFFFF" stroke-width="2" visibility="hidden"/>`).join('')}
     </svg><div class="tip" id="vpm-tip" hidden></div>`;
     const svg = el.querySelector('svg');
     svg.onmousemove = (e) => {
@@ -442,22 +457,23 @@ function renderVehicles() {
         const t = t0 + ((px - padL) / (W - padL - 4)) * (t1 - t0);
         let best = data[0];
         for (const d of data) if (Math.abs(d.t - t) < Math.abs(best.t - t)) best = d;
-        const cx = x(best.t), cy = y(best.v);
+        const cx = x(best.t), cy = Math.min(...series.map((s) => y(best[s.key])));
         el.querySelector('#vpm-x').setAttribute('x1', cx);
         el.querySelector('#vpm-x').setAttribute('x2', cx);
         el.querySelector('#vpm-x').setAttribute('visibility', 'visible');
-        const dot = el.querySelector('#vpm-dot');
-        dot.setAttribute('cx', cx); dot.setAttribute('cy', cy); dot.setAttribute('visibility', 'visible');
+        el.querySelectorAll('.vpm-dot').forEach((dot, i) => {
+            dot.setAttribute('cx', cx); dot.setAttribute('cy', y(best[series[i].key])); dot.setAttribute('visibility', 'visible');
+        });
         const tip = $('vpm-tip');
         tip.hidden = false;
-        tip.textContent = `${best.label} · ${Math.round(best.v)} vehicles`;
+        tip.textContent = `${best.minute} · ${series.map((s) => `${Math.round(best[s.key])} ${s.name.toLowerCase()}`).join(' · ')}`;
         tip.style.left = `${(cx / W) * rect.width}px`;
         tip.style.top = `${(cy / H) * rect.height - 8}px`;
     };
     svg.onmouseleave = () => {
         $('vpm-tip').hidden = true;
         el.querySelector('#vpm-x').setAttribute('visibility', 'hidden');
-        el.querySelector('#vpm-dot').setAttribute('visibility', 'hidden');
+        for (const dot of el.querySelectorAll('.vpm-dot')) dot.setAttribute('visibility', 'hidden');
     };
 }
 
@@ -600,8 +616,8 @@ function showEmpty(message) {
     for (const layer of [segLayer, haloLayer, pinLayer]) layer.clearLayers();
     lines = new Map();
     for (const id of ['t-lost', 't-trav', 't-km']) $(id).textContent = '–';
-    for (const id of ['legend', 'detail', 'hero-what', 'split', 'split-legend', 'hours', 'hours-scale', 'hours-read', 'lanes-table', 'lanes-note', 'vpm', 'routes', 'routes-list', 'quality', 'quality-note']) $(id).replaceChildren();
-    for (const id of ['detail', 'top-more', 'routes-more']) $(id).hidden = true;
+    for (const id of ['legend', 'detail', 'hero-what', 'split', 'split-legend', 'hours', 'hours-scale', 'hours-read', 'lanes-table', 'lanes-note', 'vpm-key', 'vpm', 'vpm-note', 'routes', 'routes-list', 'quality', 'quality-note']) $(id).replaceChildren();
+    for (const id of ['detail', 'vpm-note', 'top-more', 'routes-more']) $(id).hidden = true;
     const li = document.createElement('li');
     li.className = 'empty';
     li.textContent = message;
