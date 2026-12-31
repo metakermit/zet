@@ -13,7 +13,7 @@ import pytest
 import shapely
 
 from analytics.geo import DenseShape
-from analytics.process_day import crossings, pick_crossings, project_trip, service_day_origin, split_time, vehicles_per_minute
+from analytics.process_day import crossings, line_hours, pick_crossings, project_trip, service_day_origin, split_by_hour, split_time, vehicles_per_minute
 
 STEP = 2.0  # DenseShape samples every 2 m, so distances are only that precise
 NAN = np.nan
@@ -188,3 +188,25 @@ def test_vehicles_per_minute_counts_trams_and_buses_apart():
         {"t": 720, "minute": "12:00", "vehicles": 4, "trams": 2, "buses": 1},
         {"t": 1441, "minute": "00:01", "vehicles": 1, "trams": 0, "buses": 1},
     ]
+
+
+def test_split_by_hour_keeps_the_total():
+    parts = split_by_hour(np.array([3000.0, 4200.0, 7800.0]), np.array([100.0, 1300.0, 1300.0]))
+    assert parts == [(0, 600.0, 600.0), (3600, 600.0, 3600.0), (7200, 0.0, 600.0)]
+    assert split_by_hour(np.array([10.0, 20.0]), np.array([0.0, 5.0])) == [(0, 5.0, 10.0)]
+
+
+def test_line_hours_counts_a_trip_once():
+    eight = int(datetime(2026, 12, 16, 7, tzinfo=timezone.utc).timestamp())  # 08:00 in Zagreb
+    trav = pd.DataFrame([
+        ("6", "a", eight + 3500, 8, 60, 30, True), ("6", "a", eight + 2 * 3600, 10, 40, 20, True),  # runs through 09:00 too
+        ("6", "b", eight + 3700, 9, 10, 5, True), ("6", "b", eight + 3800, 9, 999, 999, False),  # a gap in recording
+    ], columns=["route_id", "trip_id", "entry_ts", "hour", "lost_s", "dwell_s", "good"])
+    cross = pd.DataFrame({"route_id": "6", "cross_ts": [eight, eight + 1], "delay_s": [60.0, 120.0]})
+    km = pd.DataFrame({"route_id": "6", "hour_ts": [eight, eight], "metres": [1000.0, 500.0]})
+    hw = pd.DataFrame({"route_id": ["6"], "hour": [9], "gaps": [10], "cv": [0.5]})
+    assert line_hours(trav, cross, km, hw) == {"6": {
+        8: [1, 0, 1.5, 60, 30, 2, 180, 228, 0, 0],
+        9: [1, 1, 0, 10, 5, 0, 0, 0, 10, 5],
+        10: [0, 1, 0, 40, 20, 0, 0, 0, 0, 0],
+    }}

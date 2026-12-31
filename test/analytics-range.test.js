@@ -88,6 +88,14 @@ test('loadRange averages trams and buses over the days that count them apart', a
     assert.deepEqual(old.summary.vehicles_per_minute, [{ t: 300, minute: '05:00', vehicles: 40 }]);
 });
 
+test('loadRange adds up figures per line and hour over the days that have them', async () => {
+    const day = (hours) => [summary({ routes: [{ ...summary().routes[0], ...(hours && { hours }) }] }), geo()];
+    const days = { '2026-12-21': day({ 8: [1, 0, 2.5] }), '2026-12-22': day({ 8: [2, 1, 0.1], 9: [1, 1, 1] }), '2026-12-23': day() };
+    const r = await loadRange({ from: '2026-12-21', to: '2026-12-23', ...archive(days) });
+    assert.deepEqual(r.summary.routes[0].hours, { 8: [3, 1, 2.6], 9: [1, 1, 1] });
+    assert.deepEqual(r.range.without_line_hours, ['2026-12-23']);
+});
+
 test('loadRange with holidays only, and with nothing', async () => {
     const holiday = await loadRange({ from: '2026-12-21', to: '2026-12-28', types: ['holiday'], ...archive(DAYS) });
     assert.deepEqual(holiday.range.included, [{ day: '2026-12-25', type: 'holiday', holiday: 'Christmas Day' }]);

@@ -290,7 +290,7 @@ def process_trips(pings, static, service_date):
         boundaries = stop_d.astype(float)
         boundaries[0] += DEPART_M
         tracks = make_tracks(t, d, runs, boundaries)
-        km_rows += [(trip["route_id"], vehicle_id, trip_id, dr[-1] - dr[0], tr[-1] - tr[0]) for tr, dr, *_ in tracks]
+        km_rows += [(trip["route_id"], vehicle_id, trip_id, *part) for tr, dr, *_ in tracks for part in split_by_hour(tr, dr)]
 
         if streets:
             if redrawn := static.pieces.dense(trip["shape_id"]):
@@ -348,7 +348,7 @@ def process_trips(pings, static, service_date):
     cross = pd.DataFrame(cross_rows, columns=[
         "trip_id", "vehicle_id", "route_id", "direction_id", "stop_idx", "stop_id", "cross_ts", "scheduled_ts", "gap_s"])
     cross["delay_s"] = cross["cross_ts"] - cross["scheduled_ts"]
-    km = pd.DataFrame(km_rows, columns=["route_id", "vehicle_id", "trip_id", "metres", "seconds"])
+    km = pd.DataFrame(km_rows, columns=["route_id", "vehicle_id", "trip_id", "hour_ts", "metres", "seconds"])
     return trav, cross, km, stats, streets
 
 
@@ -428,6 +428,48 @@ def vehicles_per_minute(pings, static, service_date):
                            "buses": count(route_type.notna() & (route_type != 0))}).fillna(0).astype(int)
     return [{"t": int(m), "minute": f"{m // 60 % 24:02d}:{m % 60:02d}", **{k: int(v) for k, v in row.items()}}
             for m, row in counts.iterrows()]
+
+
+def split_by_hour(t, d):
+    """Distance and time driven in each clock hour: [(start of the hour, metres, seconds)]."""
+    first, last = int(t[0] // 3600), int(t[-1] // 3600)
+    edges = np.array([t[0], *(h * 3600.0 for h in range(first + 1, last + 1)), t[-1]])
+    metres = np.diff(np.interp(edges, t, d))
+    return list(zip((h * 3600 for h in range(first, last + 1)), metres.tolist(), np.diff(edges).tolist()))
+
+
+def local_hour(ts):
+    return pd.to_datetime(ts, unit="s", utc=True).dt.tz_convert(LOCAL_TZ).dt.hour
+
+
+def line_hours(trav, cross, km, hw):
+    """Figures per line and local hour, all of them sums so that hours and days can be added up.
+
+    {route_id: {hour: [trips begun, trips already under way, km, lost s, dwell s,
+                       stop crossings, crossings x median delay, crossings x 90th percentile delay,
+                       gaps between vehicles, gaps x headway CV]}}
+    A trip under way in several hours counts as begun only once, so the trips that ran in some
+    consecutive hours are those begun in them plus those already under way in the first.
+    Like the segments, a ride between two stops belongs to the hour it began in.
+    """
+    span = (trav["entry_ts"] // 3600).groupby([trav["route_id"], trav["trip_id"]]).agg(["min", "max"]).astype(int)
+    active = pd.DataFrame([(route_id, h * 3600, h == first) for (route_id, _), first, last in span.itertuples()
+                           for h in range(first, last + 1)], columns=["route_id", "ts", "begun"])
+    active["hour"] = local_hour(active["ts"])
+    trips = active.groupby(["route_id", "hour"])["begun"].agg(begun="sum", n="size")
+    driven = km["metres"].groupby([km["route_id"], local_hour(km["hour_ts"]).rename("hour")]).sum() / 1000
+    good = trav[trav["good"]].groupby(["route_id", "hour"])[["lost_s", "dwell_s"]].sum()
+    delay = cross["delay_s"].groupby([cross["route_id"], local_hour(cross["cross_ts"]).rename("hour")])
+    n = delay.size()
+    gaps = hw.set_index(["route_id", "hour"])
+    table = pd.DataFrame({
+        "begun": trips["begun"], "under_way": trips["n"] - trips["begun"], "km": driven, "lost_s": good["lost_s"], "dwell_s": good["dwell_s"],
+        "crossings": n, "median": n * delay.median(), "p90": n * delay.quantile(0.9), "gaps": gaps["gaps"], "cv": gaps["gaps"] * gaps["cv"],
+    }).fillna(0.0)
+    out = {}
+    for (route_id, hour), row in zip(table.index, table.to_numpy(float)):
+        out.setdefault(route_id, {})[int(hour)] = [round(v, 2) if i in (2, 9) else round(v) for i, v in enumerate(row.tolist())]
+    return out
 
 
 def headway_cv(cross, routes):
@@ -548,6 +590,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
     # Per-route summary.
     routes = static.routes
     hw = headway_cv(cross, routes)
+    by_hour_of = line_hours(trav, cross, km, hw)
     route_rows = []
     for route_id, g in trav.groupby("route_id"):
         c = cross[cross["route_id"] == route_id]
@@ -564,6 +607,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
             "median_delay_s": None if c.empty else round(float(c["delay_s"].median())),
             "p90_delay_s": None if c.empty else round(float(c["delay_s"].quantile(0.9))),
             "headway_cv": None if h.empty else round(float((h["cv"] * h["gaps"]).sum() / h["gaps"].sum()), 2),
+            "hours": by_hour_of[route_id],  # see line_hours
         })
 
     # Segment GeoJSON with per-hour sums so the dashboard can filter by time of day.
@@ -620,7 +664,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
         "routes": sorted(route_rows, key=lambda r: -r["lost_h"]),
     }
     # Written last: the dashboard lists a day only once its summary exists.
-    store.put(f"{out}/summary.json", json.dumps(summary, indent=1, default=float).encode())
+    store.put(f"{out}/summary.json", json.dumps(summary, separators=(",", ":"), default=float).encode())
     return summary
 
 

@@ -60,6 +60,18 @@ function weightedMean(rows, key, digits) {
     return weight ? round(sum(known, (r) => r[key] * r.trips) / weight, digits) : null;
 }
 
+// A line's figures per hour, added up over the days that have them. See line_hours in analytics/process_day.py.
+function addLineHours(rows) {
+    const hours = {};
+    for (const r of rows) {
+        for (const [hour, row] of Object.entries(r.hours ?? {})) {
+            const acc = (hours[hour] ??= row.map(() => 0));
+            row.forEach((v, i) => { acc[i] = round(acc[i] + v, 2); });
+        }
+    }
+    return hours;
+}
+
 // Summaries oldest first.
 export function mergeSummaries(summaries) {
     const last = summaries[summaries.length - 1];
@@ -119,6 +131,7 @@ export function mergeSummaries(summaries) {
             median_delay_s: weightedMean(rows, 'median_delay_s', 0),
             p90_delay_s: weightedMean(rows, 'p90_delay_s', 0),
             headway_cv: weightedMean(rows, 'headway_cv', 2),
+            hours: addLineHours(rows),
         })),
     };
 }
@@ -171,6 +184,8 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
         untagged: included.filter((d) => !d.summary.osm).map((d) => d.day),
         // Processed before trams and buses were counted apart.
         without_vehicle_types: included.filter((d) => d.summary.vehicles_per_minute.some((m) => m.trams == null)).map((d) => d.day),
+        // Processed before lines had figures per hour.
+        without_line_hours: included.filter((d) => d.summary.routes.some((r) => !r.hours)).map((d) => d.day),
         partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
     };
     if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };

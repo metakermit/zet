@@ -506,18 +506,44 @@ const ROUTE_CELL = {
     p90_delay_s: (r) => fmtDelay(r.p90_delay_s),
     headway_cv: (r) => (r.headway_cv == null ? '–' : `${gapWord(r.headway_cv)}, ${r.headway_cv.toFixed(2)}`),
 };
+
+// One line's figures per day in the chosen hours, from sums per hour (line_hours in analytics/process_day.py).
+function lineInHours(r, days) {
+    const acc = new Array(10).fill(0);
+    for (const [h, row] of Object.entries(r.hours ?? {})) if (inHours(+h)) row.forEach((v, i) => { acc[i] += v; });
+    const [begun, , km, lost, dwell, crossings, median, p90, gaps, cv] = acc;
+    const trips = begun + (r.hours?.[+$('from').value]?.[1] ?? 0); // and those already under way when the first hour starts
+    return {
+        ...r, trips: trips / days, km: km / days, lost_h: lost / 3600 / days, dwell_h: dwell / 3600 / days,
+        median_delay_s: crossings ? median / crossings : null, p90_delay_s: crossings ? p90 / crossings : null, headway_cv: gaps ? cv / gaps : null,
+    };
+}
+const lineAllDay = (r) => ({ ...r, trips: r.trips / dayCount, km: r.km / dayCount, lost_h: r.lost_h / dayCount, dwell_h: r.dwell_h / dayCount });
+
 let routeSort = { key: 'lost_h', dir: -1 };
 function renderRoutes() {
     const mode = $('mode').value;
-    // The daily figures per line aren't split by hour or lanes, so say so when those are chosen.
-    $('routes-scope').textContent = `${hoursChosen() && ', all hours'}${$('lanes').value === 'all' ? '' : ', all lane types'}`;
-    $('routes-note').hidden = !streetsView();
-    $('routes-note').textContent = streetsView() ? "Time lost per line is measured from stop to stop, so it doesn't add up to the street figures above." : '';
+    // Days processed before lines had figures per hour can only be shown whole.
+    const someHours = !hourly.every((_, h) => inHours(h));
+    const unsplit = range.without_line_hours ?? range.included.map((d) => d.day); // missing from an older API, as in a pull request preview
+    const daysByHour = dayCount - unsplit.length;
+    const byHour = someHours && daysByHour > 0;
+    // Say what the table covers where it can't follow a filter.
+    $('routes-scope').textContent = `${!someHours ? '' : byHour ? `, ${hoursChosen()}` : ', all hours'}${$('lanes').value === 'all' ? '' : ', all lane types'}`;
+    const notes = [
+        someHours && unsplit.length && (byHour ? `Without ${fmtDays(unsplit)}, where lines haven't been measured by the hour yet.` : "Lines haven't been measured by the hour for this period yet."),
+        byHour && 'Trips are those running at some point in these hours.',
+        streetsView() && "Time lost per line is measured from stop to stop, so it doesn't add up to the street figures above.",
+    ].filter(Boolean);
+    $('routes-note').hidden = !notes.length;
+    $('routes-note').textContent = notes.join(' ');
     const rows = summary.routes
         .filter((r) => (mode === 'all' || r.type === mode) && (!chosenLine() || r.name === chosenLine()))
+        .map((r) => (byHour ? lineInHours(r, daysByHour) : lineAllDay(r)))
+        .filter((r) => r.trips > 0)
         .map((r) => ({
-            ...r, trips: Math.round(r.trips / dayCount), km: tenth(r.km / dayCount), lost_h: tenth(r.lost_h / dayCount), dwell_h: tenth(r.dwell_h / dayCount),
-            lost_per_trip: r.trips ? (r.lost_h * 60) / r.trips : null,
+            ...r, trips: Math.round(r.trips), km: tenth(r.km), lost_h: tenth(r.lost_h), dwell_h: tenth(r.dwell_h),
+            lost_per_trip: (r.lost_h * 60) / r.trips,
         }))
         .sort((a, b) => {
             const av = a[routeSort.key], bv = b[routeSort.key];
@@ -569,7 +595,8 @@ function renderQuality() {
     $('quality-note').innerHTML = `Only runs with no gap over 60 s between positions are shown.
         A ${piece} needs at least ${summary.free_flow.min_samples} of them, from ${summary.free_flow.window_days_found} day(s) of data, to get a clear-road time. Without one, only stopped time counts as lost.
         ${streetsView() ? 'Shorter pieces show more of the time lost, so totals are higher than stop to stop. Compare days and places within one view.' : ''}
-        ${dayCount > 1 ? 'Over several days, line delays and gaps are averages of the daily figures, weighted by trips.' : ''}`;
+        ${dayCount > 1 ? 'Over several days, line delays and gaps are averages of the daily figures, weighted by trips.' : ''}
+        With hours chosen, they are averages of the hourly figures.`;
 }
 
 // The filters in a line, for the fold-away filter box on a narrow screen.
