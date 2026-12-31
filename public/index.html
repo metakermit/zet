@@ -24,6 +24,11 @@
             display: flex; flex-direction: column; gap: 18px;
         }
         .controls { display: flex; flex-direction: column; gap: 18px; }
+        /* The filter buttons carry the markers' colours: trams blue, buses white with a black edge.
+           As they are coloured whether chosen or not, the chosen one is marked by a ring instead. */
+        #modes [data-mode=tram] { background: var(--blue); border-color: var(--blue); color: #FFFFFF; }
+        #modes [data-mode=bus] { background: #FFFFFF; border-color: var(--ink); color: var(--ink); }
+        #modes [aria-pressed=true] { box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px var(--ink); }
         .search {
             display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; border-radius: 4px;
             border: 1px solid var(--border); background: #FFFFFF;

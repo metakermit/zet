@@ -127,6 +127,8 @@ Update this section when something here changes; it is where to look before pick
 
 **Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
+**Dashboard filters:** every figure and chart follows them or says in its title what it covers. The lines table follows the hours from sums per line and hour in `summary.json` (`line_hours` in `process_day.py`), but not the lanes.
+
 **Frontend:** both pages follow the City of Zagreb visual identity (`public/styles.css`) and work on a phone. The live map doesn't link to `/analytics`, which isn't publicly announced yet; add the link in `public/index.html` when it is. Open points: permission to show the City of Zagreb and ZET logos, and the font (Archivo stands in for the city's EXAT, which needs a licence). The design also had a destination, next stops and lateness for each vehicle, and a search by stop; these need the timetable joined to the live feed (`/api/vehicles` has only line, trip, position and time), so they aren't built. Vehicles glide in a straight line between two reported positions; following the route's shape round corners would need the shapes in the web service.
 
 ### Known data gaps
@@ -144,7 +146,7 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 - From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
 - 2 to 25 December all have current lane and signal tags and street pieces, since 30 December. Earlier days have neither.
-- Days processed before trams and buses were counted apart show only the total in the vehicle count graph. The nightly job reprocesses those within its look-back when it has room.
+- Days processed before trams and buses were counted apart show only the total in the vehicle count graph, and those processed before lines were measured by the hour show whole days in the lines table. The nightly job reprocesses those within its look-back when it has room.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
 
 ### ZET stopped answering Render (25 December)

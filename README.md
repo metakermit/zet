@@ -45,7 +45,7 @@ A real-time map application that displays the current positions of public transp
   - **Nothing configured**, as in a fresh checkout: the server asks ZET for the feed itself, by the same rules as the collector ([How it asks](#how-it-asks)): at most every 15 s (`FEED_INTERVAL_MS`), and only while a map is open. ZET has to answer your address; it doesn't answer some cloud hosts
   - **`ARCHIVE_S3_*` exported** (`set -a; . ./.env; set +a`): the server reads the collector's newest snapshot from the bucket and never contacts ZET. A read-only token is enough, and `/analytics` shows the real data too
   - **Without ZET at all**: `npm run fake-feed` serves a small moving feed on port 8790. Start the server with `GTFS_REALTIME_URL=http://127.0.0.1:8790/gtfs-rt-protobuf npm run dev`. Opening `http://127.0.0.1:8790/control?mode=429&retry-after=30` makes the fake feed misbehave (also `403`, `404`, `500`, `503`, `304`, `html`, `hang`; `ok` ends it)
-- `/api/vehicles` shares one read between all visitors per `CACHE_TTL_MS` (default 5000) and serves the last positions when a read fails. Vehicles that haven't reported for 5 minutes are left out
+- `/api/vehicles` shares one read between all visitors per `CACHE_TTL_MS` (default 5000) and serves the last positions when a read fails. Vehicles that haven't reported for 5 minutes are left out. A vehicle that moved since the snapshot before carries that position as `previous`, so the map can show it moving as soon as the page opens
 - Tram or bus comes from the static GTFS (`gtfs/route_types.json`, written by `analytics:static` and the nightly job). Until that file exists, line numbers below 100 count as trams
 - The map is centered on Zagreb with a zoom level suitable for viewing the entire city
 

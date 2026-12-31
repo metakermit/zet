@@ -351,7 +351,7 @@
                     <table class="split-table" id="split-legend"></table>
                     <div class="tiles">
                         <div><strong id="t-trav">–</strong><span><span id="l-trav">segments driven</span><span class="per-day"></span></span></div>
-                        <div><strong id="t-km">–</strong><span>km driven<span class="per-day"></span>, all hours</span></div>
+                        <div><strong id="t-km">–</strong><span>km driven on them<span class="per-day"></span></span></div>
                     </div>
                 </section>
                 <section class="side-worst">
@@ -387,14 +387,15 @@
         </div>
 
         <section class="card">
-            <h2>Lines<span class="mean-day"></span></h2>
+            <h2>Lines<span class="mean-day"></span><span id="routes-scope"></span></h2>
+            <p class="note" id="routes-note" hidden></p>
             <div class="table-wrap tall"><table class="data" id="routes"></table></div>
             <ul id="routes-list"></ul>
             <button type="button" class="more" id="routes-more" aria-expanded="false"></button>
         </section>
 
         <section class="card">
-            <h2>Data quality</h2>
+            <h2>Data quality<span id="quality-scope"></span></h2>
             <dl id="quality"></dl>
             <p class="note" id="quality-note"></p>
         </section>
