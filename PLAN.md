@@ -45,6 +45,7 @@ Vercel can't run an always-on process. Background options there are time-limited
 |---|---|---|
 | Live map + dashboard + API | Render web service | The existing Express app |
 | Collector | Cloudflare Worker + Durable Object | Polls ZET on the object's alarm; writes to R2 through a binding |
+| Pull request previews | Render static site (free) | `public/` only, with the deployed API |
 | Nightly processing | Render cron job | Billed per minute while it runs |
 | Database | Render Postgres | PostGIS enabled; not created yet |
 | Raw archive | Cloudflare R2 | Render has no object storage |
@@ -122,6 +123,8 @@ Update this section when something here changes; it is where to look before pick
 
 **Running on Render:** the web service and the nightly job, with the archive and all outputs in R2. **Running on Cloudflare:** the collector, since 2026-12-30 17:35 UTC. It replaced the Render ingest worker after five days without recording (below). Phase 1 is done. Phases 2 to 4 work end to end on files, without Postgres: versioned static loads, stop-to-stop segments, the dwell/stopped/running split, free-flow baseline, punctuality, headway CV, 15-minute bins, OpenStreetMap lane and signal tags, and a Leaflet dashboard with date ranges and day types, by stop-to-stop segment or by street piece with lines combined.
 
+**Pull request previews** ([#24](https://github.com/metakermit/zet/issues/24)): `zet-previews` in `render.yaml`, created by Render once that is merged. Not yet tried on a real pull request.
+
 **Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
 ### Known data gaps
@@ -131,7 +134,6 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 | Service days | State |
 |---|---|
 | 13 Nov | Partial: recording started at 12:38 UTC |
-| 16 Dec | Raw data exists, not processed yet. The next nightly run should pick it up |
 | 25 Dec | Partial: mostly missing 16:00–18:00 UTC, and nothing after 20:23 UTC |
 | 26–29 Dec | No data. This can't be recovered |
 | 30 Dec | Partial: recording resumed at 17:35 UTC |
@@ -139,7 +141,7 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 - Whenever recording is down, `/api/freshness` answers 503, the live map is empty and `zet-nightly` exits with status 1 because yesterday has no data. All three are expected.
 - From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
-- On 30 December only 11, 14 and 15 December had lane and signal tags. The other processed days need reprocessing to get them; [#16](https://github.com/metakermit/zet/pull/16) makes the nightly job do that within its 28-day look-back.
+- 2 to 25 December all have current lane and signal tags and street pieces, since 30 December. Earlier days have neither.
 - The nightly job looks back 28 days. Process an older missing day with `python -m analytics.nightly --date YYYY-MM-DD`.
 
 ### ZET stopped answering Render (25 December)
@@ -182,13 +184,13 @@ Decided: cut pieces of about 200 m from a saved copy of the OpenStreetMap networ
 
    The drop in 000400 comes mostly from bus lines 142, 290 and 137, which ZET now draws partly as straight hops across blocks; the smaller misses before it (295, 307, 308, 270) are mostly drawn that way too. Such stretches follow the shortest way by street instead (`misses-<feed>.geojson` lists them).
 2. Cut the pieces, with IDs that stay the same across feeds (`analytics/pieces.py`): built. Pieces last as long as the saved map.
-3. Time rides at the piece boundaries in the nightly job: done, first run on 2026-12-30 (16 and 23 to 25 December, peak 1.4 GB of 2 GB). About 7,500 pieces cover 99.7% of the route length; 40% of the bus pieces and 90% of the tram pieces are shared by lines. On 23 December:
+3. Time rides at the piece boundaries in the nightly job: done on 2026-12-30 (peak 1.4 GB of 2 GB while cutting the pieces, 1.2 GB afterwards). About 7,500 pieces cover 99.7% of the route length; 40% of the bus pieces and 90% of the tram pieces are shared by lines. On 23 December:
    - Median rides per day, by street length: tram 171 per stop-to-stop segment, 200 per piece; bus 22 and 27.
-   - Time lost comes out 29% higher than stop to stop (1,224 against 952 vehicle-hours). Pieces cover 10% more vehicle time, and most of the rest is probably that slow and fast stretches no longer cancel out within a segment. Don't compare totals between the views.
-   - On redrawn shapes 13% of positions are off route, against 10% overall. Lines 290 and 137 are followed along their whole length, but only about half of line 142's distance is timed, so its redrawn way is probably wrong somewhere.
-   - Unnamed streets made `streets.geojson` invalid JSON. Fixed, and `streets-2` makes the nightly job redo those four days.
-4. Add a "Stop to stop / Streets" switch and a line filter to the dashboard: built, tested on made-up days only. Stop to stop stays the default until enough days have street pieces.
-5. Reprocess past days from the raw archive. The nightly job does this by itself for days in its 28-day window that lack current pieces, oldest first so that free-flow baselines build up, up to 4 per run.
+   - Time lost comes out about 30% higher than stop to stop (1,247 against 952 vehicle-hours; 28 to 39% on the days so far). Pieces cover 10% more vehicle time, and most of the rest is probably that slow and fast stretches no longer cancel out within a segment. Don't compare totals between the views.
+   - On redrawn shapes 13% of positions are off route, against 10% overall. For lines 142, 290 and 137 one shape goes round the same streets several times (142: 52 km drawn over about 10 km of streets), so it is often unclear which lap a bus is on; only about half of line 142's distance is timed. Together they are under 1% of the distance driven, so this is left as it is.
+   - Unnamed streets made `streets.geojson` invalid JSON. Fixed in `streets-2`; the outputs now refuse `NaN`.
+4. Add a "Stop to stop / Streets" switch and a line filter to the dashboard: built, tested in a browser on made-up days. All real files have been checked for valid content, but the live page hasn't been looked at with them yet. Adding up 25 made-up days, larger than the real ones, took the web service up to 383 MB of its 512 MB. Stop to stop is still the default.
+5. Reprocess past days from the raw archive: done on 2026-12-30 for 2 to 25 December. 13 November to 1 December fall outside the nightly job's look-back and have stop-to-stop figures only (`python -m analytics.nightly --date YYYY-MM-DD` adds the rest). The nightly job does this by itself for days in its 28-day window that lack current pieces, oldest first so that free-flow baselines build up, up to 4 per run.
 
 ### Lane tags and dwell at signals
 
