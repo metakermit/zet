@@ -3,184 +3,394 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ZET time loss</title>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <title>ZET Analytics: where ZET loses time</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&family=Roboto+Serif:wght@400;500&display=swap">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="styles.css">
     <style>
         :root {
-            --surface: #fcfcfb;
-            --plane: #f9f9f7;
-            --ink: #0b0b0b;
-            --ink-2: #52514e;
-            --muted: #898781;
-            --grid: #e1e0d9;
-            --axis: #c3c2b7;
-            --border: rgba(11, 11, 11, 0.10);
-            /* split categories: fixed slots 1-3 */
-            --running: #2a78d6;
-            --stopped: #eb6834;
-            --dwell: #1baf7a;
-            /* sequential (ordinal steps 250-700) */
-            --seq-1: #86b6ef; --seq-2: #5598e7; --seq-3: #2a78d6; --seq-4: #1c5cab; --seq-5: #0d366b;
-            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-            color: var(--ink);
+            /* where the time goes */
+            --running: var(--blue);
+            --stopped: var(--gold);
+            --dwell: var(--green);
         }
-        body { margin: 0; background: var(--plane); }
-        .layout { display: flex; height: 100vh; }
-        #map { flex: 1; min-width: 0; }
+        .page { max-width: 1560px; margin: 0 auto; padding: 24px; display: flex; flex-direction: column; gap: 20px; }
+        h1 { margin: 0; font-weight: 600; font-size: 40px; line-height: 1.05; }
+        h2 { margin: 0; font-weight: 600; font-size: 22px; line-height: 1.15; text-wrap: balance; }
+        .intro { display: flex; flex-direction: column; gap: 6px; }
+        .lede { margin: 0; font-family: var(--serif); font-size: 16px; color: var(--ink-2); }
+        .card { display: flex; flex-direction: column; gap: 16px; }
+        .note { margin: 0; font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+        .empty { margin: 0; font-size: 15px; color: var(--ink-2); }
+
+        /* Filters */
+        .filters { gap: 14px; }
+        .fields + .fields { margin-top: 12px; }
+        .filters summary { display: none; }
+        .fields { display: flex; flex-wrap: wrap; gap: 12px; }
+        .fields label { display: flex; flex-direction: column; gap: 4px; flex: 1 1 150px; min-width: 132px; font-size: 14px; color: var(--ink-2); }
+        .fields select, .fields input {
+            width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 4px;
+            background: #FFFFFF; color: var(--ink); font-size: 16px; font-weight: 500;
+        }
+        .period { margin: 0; font-size: 15px; line-height: 1.4; color: var(--ink-2); }
+        .period strong { color: var(--ink); }
+        .loading .results { opacity: 0.45; }
+        /* Nothing to show: keep the map and the message, drop the empty cards. */
+        .no-data .side-hero, .no-data .grid3, .no-data .results > .card, .no-data .legend { display: none; }
+
+        /* Map and the column beside it */
+        .results { display: flex; flex-direction: column; gap: 20px; }
+        .top-row { display: flex; gap: 20px; align-items: flex-start; }
+        /* The map stays in view while the list beside it scrolls past. */
+        .map-card {
+            position: sticky; top: 12px; flex: 1 1 560px; min-width: 0; height: calc(100vh - 24px); min-height: 480px; max-height: 860px;
+            border-radius: 4px; overflow: hidden; background: #F8F9FA; border: 1px solid var(--line);
+        }
+        #map { position: absolute; inset: 0; background: #F8F9FA; }
         /* Grey, faded basemap so the segment colours carry the data. */
-        .muted-tiles { filter: grayscale(1) contrast(0.85) brightness(1.08); opacity: 0.75; }
-        aside {
-            width: 400px; overflow-y: auto; background: var(--surface);
-            border-left: 1px solid var(--border); padding: 16px 18px 32px; box-sizing: border-box;
+        .muted-tiles { filter: grayscale(1) contrast(0.8) brightness(1.12); opacity: 0.7; }
+        .map-metrics { position: absolute; left: 16px; top: 16px; right: 76px; z-index: 1000; }
+        .map-card .leaflet-top.leaflet-right { top: 6px; right: 6px; }
+        .legend {
+            position: absolute; left: 16px; bottom: 16px; z-index: 1000; padding: 10px 12px; border-radius: 4px; background: #FFFFFF;
+            font-size: 14px; display: flex; flex-direction: column; gap: 4px;
         }
-        @media (max-width: 800px) {
-            .layout { flex-direction: column; height: auto; }
-            #map { height: 60vh; flex: none; }
-            aside { width: 100%; border-left: 0; }
+        .legend .steps { display: flex; flex-direction: column; gap: 4px; }
+        .legend .step { display: flex; align-items: center; gap: 8px; }
+        .legend .step i { width: 22px; height: 6px; border-radius: 3px; flex: none; }
+        .legend .hint { color: var(--ink-2); }
+        .touch-hint { display: none; color: var(--ink-2); }
+        .detail {
+            position: absolute; right: 16px; bottom: 32px; z-index: 1000; width: 340px; max-width: calc(100% - 32px);
+            max-height: calc(100% - 110px); overflow-y: auto; padding: 18px; border-radius: 4px; background: #FFFFFF;
+            box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 14px;
         }
-        h1 { font-size: 18px; margin: 0 0 2px; }
-        h2 { font-size: 13px; font-weight: 600; margin: 22px 0 8px; }
-        .sub { color: var(--ink-2); font-size: 13px; margin: 0 0 12px; }
-        .filters { display: flex; flex-wrap: wrap; gap: 8px; }
-        .filters label { font-size: 12px; color: var(--ink-2); display: flex; flex-direction: column; gap: 3px; }
-        select, input[type=date] { font: inherit; font-size: 13px; padding: 4px 6px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; }
-        .presets { display: flex; gap: 6px; margin: 8px 0; }
-        .presets button { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--axis); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; }
-        .presets button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink); }
-        .period { font-size: 12.5px; color: var(--ink-2); line-height: 1.45; margin: 8px 0 12px; }
-        .period strong { color: var(--ink); font-weight: 600; }
-        .loading #map, .loading .results { opacity: 0.45; }
-        .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
-        .tile { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-        .tile .v { font-size: 20px; font-weight: 600; }
-        .tile .l { font-size: 11px; color: var(--ink-2); }
-        .split { display: flex; gap: 2px; height: 10px; margin: 6px 0 4px; }
-        .split span { display: block; height: 100%; }
-        .split span:first-child { border-radius: 4px 0 0 4px; }
-        .split span:last-child { border-radius: 0 4px 4px 0; }
-        .split-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
-        .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+        .detail .where { display: flex; flex-direction: column; gap: 2px; }
+        .detail .where span { font-size: 14px; color: var(--ink-2); }
+        .detail h2 { font-size: 20px; }
+        .detail .figures { display: flex; gap: 20px; font-size: 15px; }
+        .detail .figures span { display: flex; flex-direction: column; }
+        .detail .figures strong { font-size: 24px; }
+        .detail dl, #quality { margin: 0; }
+        .detail dl { display: grid; grid-template-columns: 1fr auto; gap: 5px 12px; font-size: 15px; }
+        .detail dt { color: var(--ink-2); }
+        .detail dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+        .pin {
+            display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--ink);
+            background: #FFFFFF; color: var(--ink); font-family: var(--font); font-weight: 700; font-size: 13px;
+        }
+        .pin.on { background: var(--ink); color: #FFFFFF; }
+
+        .side { flex: 0 1 400px; min-width: 320px; gap: 24px; overflow: hidden; }
+        .side-hero, .side-worst { display: flex; flex-direction: column; }
+        .side-hero { gap: 16px; }
+        .side-worst { gap: 10px; }
+        .hero { margin: -20px -20px 0; background: var(--blue); color: #FFFFFF; display: flex; flex-direction: column; }
+        .hero-text { padding: 20px; display: flex; flex-direction: column; gap: 8px; }
+        .hero-num { font-weight: 600; font-size: 64px; line-height: 1; }
+        .hero-what { font-size: 17px; font-weight: 500; line-height: 1.3; }
+        .hero-sub { font-family: var(--serif); font-size: 15px; line-height: 1.4; text-wrap: balance; }
+        .hero img { display: block; width: 100%; height: auto; }
+
+        /* Moving / stopped in traffic / at stops */
+        .split { display: flex; gap: 2px; height: 28px; }
+        .split span {
+            min-width: 0; overflow: hidden; border-radius: 4px; padding-left: 8px; font-size: 15px; font-weight: 700; line-height: 28px;
+            white-space: nowrap;
+        }
+        .split .running { background: var(--running); color: #FFFFFF; }
+        .split .stopped { background: var(--stopped); color: var(--ink); }
+        .split .dwell { background: var(--dwell); color: var(--ink); }
+        .split.small { height: 26px; }
+        .split.small span { line-height: 26px; }
+        .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; }
+        .swatch.running { background: var(--running); }
+        .swatch.stopped { background: var(--stopped); }
+        .swatch.dwell { background: var(--dwell); }
+        .split-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; color: var(--ink-2); }
+        .split-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+        .split-table th { text-align: left; font-weight: 400; padding: 3px 0; }
+        .split-table td { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
+        .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+        .tiles div { display: flex; flex-direction: column; gap: 2px; font-size: 14px; color: var(--ink-2); }
+        .tiles strong { font-weight: 600; font-size: 26px; line-height: 1.1; color: var(--ink); }
+
+        /* Worst segments */
+        .top { list-style: none; margin: 0 -10px; padding: 0; display: flex; flex-direction: column; }
+        .top button {
+            width: 100%; min-height: 46px; display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 3px 8px; align-items: center;
+            padding: 5px 10px; border: 0; border-radius: 4px; background: transparent; text-align: left; font-size: 15px;
+        }
+        .top button:hover { background: var(--bg); }
+        .top button[aria-pressed=true] { background: var(--tint); }
+        .top .name, .top .routes { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .top .val { font-variant-numeric: tabular-nums; }
+        .top .routes { grid-column: 2 / 4; font-size: 14px; color: var(--ink-2); }
+        .top .bar { grid-column: 2 / 4; height: 5px; border-radius: 0 3px 3px 0; background: var(--blue); }
+        .top .empty { padding: 5px 10px; }
+        .more { min-height: 44px; border: 1px solid var(--border); border-radius: 4px; background: #FFFFFF; font-weight: 600; font-size: 15px; }
+
+        /* Charts */
+        .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; }
+        .card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+        .card-head span { font-size: 15px; white-space: nowrap; }
+        /* Room on the left for the scale's labels, and above for the top one. */
+        .hours-chart { padding: 8px 0 0 46px; }
+        .hours-plot { position: relative; }
+        .hours-scale { position: absolute; inset: 0; pointer-events: none; }
+        .hours-scale span { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+        .hours-scale b { position: absolute; right: 100%; top: 0; transform: translateY(-50%); margin-right: 6px; font-size: 13px; font-weight: 400; color: var(--ink-2); white-space: nowrap; }
+        .hours { position: relative; display: flex; align-items: flex-end; height: 170px; border-bottom: 1px solid var(--border); }
+        .hours button { flex: 1; min-width: 0; height: 100%; padding: 0 1px; border: 0; background: transparent; display: flex; align-items: flex-end; }
+        .hours i { display: block; width: 100%; border-radius: 4px 4px 0 0; background: var(--blue); }
+        .hours .out i { background: var(--seq-1); }
+        .hours .on i { background: var(--navy); }
+        .hours-axis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); font-size: 14px; color: var(--ink-2); padding-top: 4px; }
         .chart { position: relative; }
-        .chart svg { display: block; width: 100%; height: 110px; overflow: visible; }
+        .chart svg { display: block; width: 100%; height: auto; overflow: visible; font-family: var(--font); }
         .tip {
-            position: absolute; pointer-events: none; background: var(--ink); color: #fff; font-size: 12px;
-            padding: 3px 7px; border-radius: 5px; white-space: nowrap; transform: translate(-50%, -100%);
+            position: absolute; pointer-events: none; background: var(--ink); color: #FFFFFF; font-size: 13px; padding: 3px 7px;
+            border-radius: 4px; white-space: nowrap; transform: translate(-50%, -100%);
         }
-        .top { list-style: none; margin: 0; padding: 0; }
-        .top li { display: grid; grid-template-columns: 18px 1fr auto; gap: 6px; align-items: center; padding: 5px 4px; border-radius: 6px; cursor: pointer; font-size: 12.5px; }
-        .top li:hover { background: var(--plane); }
-        .top .rank { color: var(--muted); font-variant-numeric: tabular-nums; }
-        .top .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .top .routes { color: var(--muted); }
-        .top .val { font-variant-numeric: tabular-nums; color: var(--ink-2); }
-        .top .bar { grid-column: 2 / 4; height: 4px; background: var(--seq-3); border-radius: 0 4px 4px 0; }
-        table { border-collapse: collapse; width: 100%; font-size: 12px; }
-        th, td { text-align: right; padding: 4px 4px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
-        th:first-child, td:first-child { text-align: left; }
-        th { color: var(--ink-2); font-weight: 500; cursor: pointer; user-select: none; }
-        .table-wrap { overflow-x: auto; max-height: 360px; overflow-y: auto; }
-        .note { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
-        .legend { background: var(--surface); padding: 8px 10px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.15); font-size: 12px; }
-        .legend .row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
-        .legend .line { width: 22px; height: 4px; border-radius: 2px; }
-        .popup h3 { font-size: 13px; margin: 0 0 4px; }
-        .popup .kv { display: grid; grid-template-columns: auto auto; gap: 1px 12px; font-size: 12px; margin-top: 6px; }
-        .popup .kv span:nth-child(odd) { color: var(--ink-2); }
-        .empty { color: var(--ink-2); font-size: 13px; }
+
+        /* Tables */
+        table.data { width: 100%; border-collapse: collapse; }
+        table.data th, table.data td { text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+        table.data thead th { vertical-align: bottom; font-size: 14px; font-weight: 600; color: var(--ink-2); border-bottom-color: var(--border); }
+        table.data th:first-child, table.data td:first-child { text-align: left; }
+        table.data tbody tr:last-child > * { border-bottom: 0; }
+        #lanes-table { font-size: 15px; table-layout: fixed; }
+        #lanes-table thead th:first-child { width: 28%; }
+        #lanes-table th, #lanes-table td { padding: 8px 0 8px 8px; vertical-align: top; }
+        #lanes-table th:first-child { padding-left: 0; font-weight: 500; }
+        #lanes-table thead th { padding-top: 0; padding-bottom: 6px; font-weight: 600; }
+        #lanes-table .group th { padding-top: 14px; font-weight: 700; color: var(--ink); border-bottom-color: var(--border); }
+        #lanes-table .bar { display: block; margin-top: 5px; height: 8px; border-radius: 0 4px 4px 0; background: var(--blue); }
+        #lanes-table strong { font-weight: 700; }
+        .table-wrap { overflow-x: auto; }
+        .table-wrap.tall { max-height: 620px; overflow-y: auto; }
+        #routes { min-width: 960px; font-size: 16px; }
+        #routes thead th { position: sticky; top: 0; z-index: 1; padding: 0; background: #FFFFFF; box-shadow: 0 1px 0 var(--border); }
+        #routes thead button {
+            width: 100%; min-height: 44px; padding: 6px 10px; border: 0; background: transparent; text-align: inherit;
+            font-size: 14px; font-weight: 600; color: var(--ink-2);
+        }
+        #routes td, #routes tbody th { padding: 8px 10px; }
+        #routes tbody th { font-weight: 500; }
+        #routes .line { display: flex; align-items: center; gap: 12px; }
+        #routes td.lost { font-weight: 700; }
+        #routes-list, #routes-more { display: none; }
+        #routes-list { list-style: none; margin: 0; padding: 0; flex-direction: column; }
+        #routes-list li { display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 15px; }
+        #routes-list .about { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        #routes-list .about span { font-size: 14px; line-height: 1.4; color: var(--ink-2); }
+        #quality { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 32px; font-size: 15px; }
+        #quality div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+        #quality dt { color: var(--ink-2); }
+        #quality dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+        footer { font-family: var(--serif); font-size: 14px; color: var(--ink-2); }
+
+        @media (max-width: 900px) {
+            .page { padding: 20px 16px 32px; gap: 16px; }
+            h1 { font-size: 32px; }
+            .lede { font-size: 15px; line-height: 1.4; }
+            .card { padding: 18px 16px; }
+            .results { gap: 16px; }
+            /* Filters fold away behind a one-line summary. */
+            .filters { padding: 0; background: transparent; }
+            .filters .chips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 3px 16px; }
+            .filters details { display: block; border: 1px solid var(--border); border-radius: 4px; background: #FFFFFF; }
+            .filters summary {
+                min-height: 48px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+                font-size: 15px; font-weight: 500; cursor: pointer; list-style: none;
+            }
+            .filters summary::-webkit-details-marker { display: none; }
+            .filters summary b { color: var(--blue); font-weight: 600; }
+            .filters details .fields { padding: 4px 14px 0; }
+            .filters details .fields:last-child { margin-top: 0; padding-bottom: 16px; padding-top: 12px; }
+            .period { font-size: 14px; }
+            /* Headline first, then the map, then the worst segments. */
+            .top-row { flex-direction: column; align-items: stretch; gap: 16px; }
+            .side { display: contents; }
+            .side-hero, .side-worst { padding: 18px 16px; border-radius: 4px; background: #FFFFFF; overflow: hidden; }
+            /* The blue block and the map run from edge to edge of the screen; the cards they sit in keep the page margin. */
+            .side-hero { order: 1; overflow: visible; }
+            .map-card { position: relative; top: auto; order: 2; flex: none; height: auto; min-height: 0; max-height: none; border: 0; overflow: visible; background: #FFFFFF; display: flex; flex-direction: column; }
+            .side-worst { order: 3; }
+            .hero { margin: -18px -32px 0; }
+            .hero-text { padding: 20px 36px; }
+            .hero-num { font-size: 56px; }
+            .map-metrics { position: static; padding: 13px 16px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+            .map-metrics button { flex: 1 0 auto; padding: 0 12px; }
+            #map { position: relative; inset: auto; height: 330px; margin: 0 -16px; }
+            .legend { position: static; padding: 12px 16px; border-bottom: 1px solid var(--line); border-radius: 0; gap: 6px; }
+            .legend .steps { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+            .legend .step { flex-direction: column; align-items: stretch; gap: 4px; font-size: 13px; line-height: 1.2; }
+            .legend .step i { width: auto; height: 8px; border-radius: 0; }
+            .detail { position: static; width: auto; max-width: none; max-height: none; padding: 16px; box-shadow: none; }
+            .hours { height: 130px; }
+            .table-wrap.tall { display: none; }
+            #routes-list { display: flex; }
+            #routes-more { display: block; }
+            #quality { grid-template-columns: 1fr; }
+        }
+        @media (pointer: coarse) {
+            .touch-hint { display: block; }
+        }
     </style>
 </head>
 <body>
-<div class="layout">
-    <div id="map"></div>
-    <aside>
+<header class="site-header">
+    <a class="brand" href="/analytics" aria-label="ZET Analytics">
+        <svg class="city" viewBox="0 0 96 116" role="img" aria-label="Grad Zagreb"><path d="M1.5 57V1.5H94.5V57M2 74C8 101 27 114 48 114S88 101 94 74" fill="none" stroke="#FFFFFF" stroke-width="3"/><g fill="#FFFFFF" font-family="EXAT, Archivo, Arial, sans-serif" font-weight="600" font-size="17.5" style="font-stretch: 125%"><text x="9.5" y="23" textLength="54" lengthAdjust="spacingAndGlyphs">GRAD</text><text x="9.5" y="40" textLength="77" lengthAdjust="spacingAndGlyphs">ZAGREB</text></g></svg>
+        <img class="zet" src="zet-logo.svg" alt="ZET" width="72" height="26">
+        <span>Analytics</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+        <a href="/"><svg width="24" height="24" viewBox="0 0 30 30" aria-hidden="true"><path d="M9 3h12M15 3v4" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/><rect x="6" y="7" width="18" height="17" rx="4" fill="#FFFFFF"/><rect x="9" y="10" width="12" height="6" rx="1.5" fill="#0072BC"/><circle cx="10.5" cy="20" r="1.5" fill="#0072BC"/><circle cx="19.5" cy="20" r="1.5" fill="#0072BC"/><path d="M8 27h14" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round"/></svg>Live map</a>
+        <a href="/analytics" aria-current="page">Analytics</a>
+    </nav>
+</header>
+<main class="page">
+    <div class="intro">
         <h1>Where ZET loses time</h1>
-        <p class="sub">Time lost = stopped away from stops + running slower than free flow. <a href="/">Live map</a></p>
-        <div class="filters">
-            <label>First day <input type="date" id="day-from" required></label>
-            <label>Last day <input type="date" id="day-to" required></label>
-            <label>Day type
-                <select id="types">
-                    <option value="weekday,saturday,sunday,holiday">All days</option>
-                    <option value="weekday">Weekdays</option>
-                    <option value="saturday,sunday">Weekends</option>
-                    <option value="saturday">Saturdays</option>
-                    <option value="sunday">Sundays</option>
-                    <option value="holiday">Public holidays</option>
-                </select>
-            </label>
+        <p class="lede">Time lost is time stopped away from stops, plus time running slower than on a clear road.</p>
+    </div>
+
+    <section class="card filters" aria-label="Filters">
+        <div class="chips" id="presets" role="group" aria-label="Quick dates">
+                <button type="button" data-days="1">Latest day</button>
+                <button type="button" data-days="7">Last 7 days</button>
+                <button type="button" data-days="28">Last 4 weeks</button>
         </div>
-        <div class="presets" id="presets">
-            <button type="button" data-days="1">Latest day</button>
-            <button type="button" data-days="7">Last 7 days</button>
-            <button type="button" data-days="28">Last 4 weeks</button>
-        </div>
+        <details id="more-filters" open>
+                <summary><span id="filter-summary">Filters</span><b>Change</b></summary>
+                <div class="fields">
+                    <label>First day <input type="date" id="day-from" required></label>
+                    <label>Last day <input type="date" id="day-to" required></label>
+                    <label>Day type
+                        <select id="types">
+                            <option value="weekday,saturday,sunday,holiday">All days</option>
+                            <option value="weekday">Weekdays</option>
+                            <option value="saturday,sunday">Weekends</option>
+                            <option value="saturday">Saturdays</option>
+                            <option value="sunday">Sundays</option>
+                            <option value="holiday">Public holidays</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="fields">
+                    <label>Show
+                        <select id="view">
+                            <option value="segments">Stop to stop</option>
+                            <option value="streets">Streets, lines combined</option>
+                        </select>
+                    </label>
+                    <label id="line-label" hidden>Line
+                        <select id="line"><option value="">All lines</option></select>
+                    </label>
+                    <label>Vehicles
+                        <select id="mode">
+                            <option value="all">Trams and buses</option>
+                            <option value="tram">Trams</option>
+                            <option value="bus">Buses</option>
+                        </select>
+                    </label>
+                    <label>Lanes
+                        <select id="lanes">
+                            <option value="all">Any</option>
+                            <option value="separated">Separated</option>
+                            <option value="reserved">Painted lane</option>
+                            <option value="partial">Partly separated</option>
+                            <option value="mixed">Mixed traffic</option>
+                            <option value="unknown">Unknown</option>
+                        </select>
+                    </label>
+                    <label>From hour <select id="from"></select></label>
+                    <label>To hour <select id="to"></select></label>
+                </div>
+        </details>
         <p class="period" id="period" role="status"></p>
-        <div class="filters">
-            <label>Show
-                <select id="view">
-                    <option value="segments">Stop to stop</option>
-                    <option value="streets">Streets, lines combined</option>
-                </select>
-            </label>
-            <label id="line-label" hidden>Line
-                <select id="line"><option value="">All lines</option></select>
-            </label>
-            <label>From hour <select id="from"></select></label>
-            <label>To hour <select id="to"></select></label>
-            <label>Mode
-                <select id="mode">
-                    <option value="all">All</option>
-                    <option value="tram">Trams</option>
-                    <option value="bus">Buses</option>
-                </select>
-            </label>
-            <label>Lanes
-                <select id="lanes">
-                    <option value="all">All</option>
-                    <option value="separated">Separated</option>
-                    <option value="reserved">Painted lane</option>
-                    <option value="partial">Partly separated</option>
-                    <option value="mixed">Mixed traffic</option>
-                    <option value="unknown">Unknown</option>
-                </select>
-            </label>
-            <label>Colour by
-                <select id="metric">
-                    <option value="total">Total time lost</option>
-                    <option value="per">Lost per vehicle</option>
-                    <option value="speed">Mean speed</option>
-                </select>
-            </label>
+    </section>
+
+    <div class="results">
+        <div class="top-row">
+            <section class="map-card" aria-label="Map of time lost">
+                <div class="chips map-metrics" id="metric" role="group" aria-label="Colour the map by">
+                    <button type="button" data-metric="total" aria-pressed="true">Total time lost</button>
+                    <button type="button" data-metric="per" aria-pressed="false">Per vehicle</button>
+                    <button type="button" data-metric="speed" aria-pressed="false">Speed</button>
+                </div>
+                <div id="map"></div>
+                <div class="legend" id="legend"></div>
+                <div class="detail" id="detail" aria-live="polite" hidden></div>
+            </section>
+            <div class="card side">
+                <section class="side-hero">
+                    <div class="hero">
+                        <div class="hero-text">
+                            <span class="hero-num" id="t-lost">–</span>
+                            <span class="hero-what" id="hero-what"></span>
+                            <span class="hero-sub">Stopped in traffic or slower than a clear run</span>
+                        </div>
+                        <img src="tram-queue.svg" alt="A tram stuck behind a queue of cars" width="384" height="124">
+                    </div>
+                    <div class="split" id="split"></div>
+                    <table class="split-table" id="split-legend"></table>
+                    <div class="tiles">
+                        <div><strong id="t-trav">–</strong><span><span id="l-trav">segments driven</span><span class="per-day"></span></span></div>
+                        <div><strong id="t-km">–</strong><span>km driven<span class="per-day"></span>, all hours</span></div>
+                    </div>
+                </section>
+                <section class="side-worst">
+                    <h2>Worst <span id="l-worst">segments</span> by time lost<span class="per-day"></span></h2>
+                    <ol class="top" id="top"></ol>
+                    <button type="button" class="more" id="top-more" aria-expanded="false">Show the worst 20</button>
+                </section>
+            </div>
         </div>
 
-        <div class="results">
-        <div class="tiles">
-            <div class="tile"><div class="v" id="t-lost">–</div><div class="l">vehicle-hours lost<span class="per-day"></span></div></div>
-            <div class="tile"><div class="v" id="t-trav">–</div><div class="l"><span id="l-trav">segment traversals</span><span class="per-day"></span></div></div>
-            <div class="tile"><div class="v" id="t-km">–</div><div class="l">km driven<span class="per-day"></span>, all hours</div></div>
+        <div class="grid3">
+            <section class="card">
+                <div class="card-head"><h2>When time is lost</h2><span id="hours-read"></span></div>
+                <div class="hours-chart">
+                    <div class="hours-plot">
+                        <div class="hours-scale" id="hours-scale" aria-hidden="true"></div>
+                        <div class="hours" id="hours"></div>
+                    </div>
+                    <div class="hours-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span></div>
+                </div>
+            </section>
+            <section class="card">
+                <h2>Separated lanes vs mixed traffic</h2>
+                <div class="table-wrap"><table class="data" id="lanes-table"></table></div>
+                <p class="note" id="lanes-note"></p>
+            </section>
+            <section class="card">
+                <h2>Vehicles in service<span class="all-lines"></span><span class="mean-day"></span></h2>
+                <div class="chart" id="vpm"></div>
+            </section>
         </div>
-        <h2>Where the time goes</h2>
-        <div class="split" id="split"></div>
-        <div class="split-legend" id="split-legend"></div>
 
-        <h2>Separated lanes vs mixed traffic</h2>
-        <div class="table-wrap"><table id="lanes-table"></table></div>
-        <div class="note" id="lanes-note"></div>
+        <section class="card">
+            <h2>Lines<span class="mean-day"></span></h2>
+            <div class="table-wrap tall"><table class="data" id="routes"></table></div>
+            <ul id="routes-list"></ul>
+            <button type="button" class="more" id="routes-more" aria-expanded="false"></button>
+        </section>
 
-        <h2>Vehicles in service<span class="all-lines"></span><span class="mean-day"></span></h2>
-        <div class="chart" id="vpm"></div>
-
-        <h2>Worst 20 <span id="l-worst">segments</span> by time lost<span class="per-day"></span></h2>
-        <ol class="top" id="top"></ol>
-
-        <h2>Routes<span class="mean-day"></span></h2>
-        <div class="table-wrap"><table id="routes"></table></div>
-
-        <h2>Data quality</h2>
-        <div class="note" id="quality"></div>
-        </div>
-    </aside>
-</div>
+        <section class="card">
+            <h2>Data quality</h2>
+            <dl id="quality"></dl>
+            <p class="note" id="quality-note"></p>
+        </section>
+    </div>
+    <footer>Map, lane and signal data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors</footer>
+</main>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="analytics.js"></script>
 </body>

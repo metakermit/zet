@@ -2,46 +2,145 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ZET Live Map</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚃</text></svg>">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>ZET live map</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..700&display=swap">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+    <link rel="stylesheet" href="styles.css">
     <style>
-        body {
-            margin: 0;
-            padding: 0;
-            font-family: Arial, sans-serif;
+        html, body { height: 100%; }
+        body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+        main { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; background: #E9EBEF; }
+        #map { flex: 1; min-height: 0; background: #E9EBEF; }
+        /* Slightly faded tiles so the vehicles stand out. */
+        .leaflet-tile-pane { opacity: 0.75; }
+
+        .panel {
+            position: absolute; left: 20px; top: 20px; z-index: 1100; width: 360px; max-width: calc(100% - 40px);
+            max-height: calc(100% - 40px); padding: 20px; border-radius: 4px; background: #FFFFFF; box-shadow: var(--shadow);
+            display: flex; flex-direction: column; gap: 18px;
         }
-        #map {
-            width: 100vw;
-            height: 100vh;
+        .controls { display: flex; flex-direction: column; gap: 18px; }
+        .search {
+            display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 14px; border-radius: 4px;
+            border: 1px solid var(--border); background: #FFFFFF;
         }
-        .vehicle-popup {
-            font-family: Arial, sans-serif;
+        .search input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; font-size: 16px; outline: 0; }
+        .search:focus-within { outline: 3px solid var(--ink); outline-offset: 2px; }
+        .sheet { display: flex; flex-direction: column; gap: 18px; min-height: 0; }
+        .sheet-handle { display: none; }
+        .sheet-body { display: flex; flex-direction: column; min-height: 0; }
+        .sheet-body h1 { margin: 0; font-weight: 600; font-size: 20px; }
+        #lines { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+        #line-list { list-style: none; margin: 0 -8px; padding: 0; overflow-y: auto; max-height: min(440px, 45vh); }
+        #line-list button {
+            width: 100%; min-height: 48px; display: flex; align-items: center; gap: 12px; padding: 4px 8px; border: 0; border-radius: 4px;
+            background: transparent; text-align: left; font-size: 15px;
         }
-        .vehicle-popup h3 {
-            margin: 0 0 5px 0;
+        #line-list button:hover { background: var(--bg); }
+        #line-list button[aria-pressed=true] { background: var(--tint); }
+        #line-list .count { flex: 1; color: var(--ink-2); }
+        .empty { margin: 0; font-size: 15px; color: var(--ink-2); }
+
+        #vehicle { display: flex; flex-direction: column; gap: 14px; }
+        .vehicle-head { display: flex; align-items: flex-start; gap: 12px; }
+        .vehicle-head .line-tile { min-width: 52px; height: 37px; line-height: 33px; font-size: 24px; }
+        .vehicle-head div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .vehicle-head h1 { font-size: 24px; line-height: 1.1; }
+        .vehicle-head div span { font-size: 14px; color: var(--ink-2); }
+        .close { width: 44px; height: 44px; margin: -8px -8px 0 0; border: 0; background: transparent; display: grid; place-items: center; border-radius: 4px; }
+        .close:hover { background: var(--bg); }
+        #vehicle dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; font-size: 15px; }
+        #vehicle dt { color: var(--ink-2); }
+        #vehicle dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+        .status { display: flex; align-items: center; gap: 8px; margin: 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; }
+        .status .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--border); flex: none; }
+        .status.ok .dot { background: var(--green); }
+        .status.warn .dot { background: var(--gold); }
+
+        /* Vehicle markers */
+        .veh-icon { display: flex; align-items: center; justify-content: center; }
+        .veh-label {
+            position: relative; min-width: 28px; height: 24px; padding: 0 5px; border-radius: 2px; border: 2px solid #FFFFFF;
+            background: var(--blue); color: #FFFFFF; font-weight: 700; font-size: 15px; line-height: 20px; text-align: center;
         }
-        .vehicle-popup p {
-            margin: 3px 0;
-        }
-        /* Lower the opacity of the map tiles */
-        .leaflet-tile-pane {
-            opacity: 0.7;
-        }
-        .leaflet-control-locate {
-            font-size: 20px;
-            cursor: pointer;
-            padding: 2px 6px;
-        }
-        .leaflet-control-locate.active {
-            color: #2074b6;
+        .veh-nub { position: absolute; left: 50%; top: 50%; width: 0; height: 0; margin: -5px 0 0 -3.5px; border: solid transparent; border-width: 5px 0 5px 7px; border-left-color: var(--blue); }
+        .veh-bus .veh-label { background: #FFFFFF; color: var(--ink); border-color: var(--ink); }
+        .veh-bus .veh-nub { border-left-color: var(--ink); }
+        .veh-sel .veh-label { background: var(--gold); color: var(--ink); border-color: var(--ink); }
+        .veh-sel .veh-nub { border-left-color: var(--ink); }
+        .veh-icon:focus-visible { outline: 0; }
+        .veh-icon:focus-visible .veh-label { outline: 3px solid var(--ink); outline-offset: 2px; }
+
+        .locate { display: grid !important; place-items: center; }
+        .locate.active svg { stroke: var(--blue); }
+        .leaflet-top.leaflet-right { top: 10px; right: 10px; }
+
+        @media (max-width: 700px) {
+            /* Search and filters float over the map; the list becomes a sheet under it. */
+            .panel { display: contents; }
+            .controls { position: absolute; left: 12px; right: 12px; top: 12px; z-index: 1100; gap: 10px; }
+            .search { border: 0; box-shadow: var(--shadow); }
+            .leaflet-top.leaflet-right { top: 124px; right: 2px; }
+            .leaflet-control-zoom { display: none; }
+            .sheet {
+                position: relative; z-index: 1100; gap: 10px; padding: 0 20px calc(14px + env(safe-area-inset-bottom));
+                border-radius: 4px 4px 0 0; background: #FFFFFF; box-shadow: var(--shadow);
+            }
+            .sheet-handle { display: grid; place-items: center; width: 100%; height: 28px; margin-bottom: -6px; border: 0; background: transparent; }
+            .sheet-handle span { width: 40px; height: 4px; border-radius: 2px; background: #A7A9AC; }
+            .sheet:not(.open) .sheet-body { display: none; }
+            .sheet-body { max-height: 42dvh; overflow: hidden auto; }
+            #line-list { max-height: none; overflow: visible; margin: 0; }
+            #line-list button { padding: 4px 0; }
+            .status { padding-top: 0; border-top: 0; }
+            .sheet.open .status { padding-top: 12px; border-top: 1px solid var(--line); }
         }
     </style>
 </head>
 <body>
+<header class="site-header">
+    <a class="brand" href="/" aria-label="ZET live map">
+        <svg class="city" viewBox="0 0 96 116" role="img" aria-label="Grad Zagreb"><path d="M1.5 57V1.5H94.5V57M2 74C8 101 27 114 48 114S88 101 94 74" fill="none" stroke="#FFFFFF" stroke-width="3"/><g fill="#FFFFFF" font-family="EXAT, Archivo, Arial, sans-serif" font-weight="600" font-size="17.5" style="font-stretch: 125%"><text x="9.5" y="23" textLength="54" lengthAdjust="spacingAndGlyphs">GRAD</text><text x="9.5" y="40" textLength="77" lengthAdjust="spacingAndGlyphs">ZAGREB</text></g></svg>
+        <img class="zet" src="zet-logo.svg" alt="ZET" width="72" height="26">
+        <span>Live map</span>
+    </a>
+    <!-- No link to /analytics here on purpose: that page isn't public yet. -->
+</header>
+<main>
     <div id="map"></div>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-    <script type="module" src="app.js"></script>
+    <div class="panel">
+        <div class="controls">
+            <label class="search">
+                <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="#404040" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
+                <span class="visually-hidden">Find a line</span>
+                <input type="search" id="q" placeholder="Find a line" inputmode="numeric" autocomplete="off">
+            </label>
+            <div class="chips" id="modes" role="group" aria-label="Show">
+                <button type="button" data-mode="all" aria-pressed="true">All</button>
+                <button type="button" data-mode="tram" aria-pressed="false">Trams</button>
+                <button type="button" data-mode="bus" aria-pressed="false">Buses</button>
+            </div>
+        </div>
+        <div class="sheet" id="sheet">
+            <button type="button" class="sheet-handle" id="sheet-handle" aria-expanded="false" aria-controls="sheet-body" aria-label="Show the list of lines"><span></span></button>
+            <div class="sheet-body" id="sheet-body">
+                <section id="vehicle" aria-label="Selected vehicle" hidden></section>
+                <section id="lines">
+                    <h1>Lines running now</h1>
+                    <ul id="line-list"></ul>
+                    <p class="empty" id="no-lines" hidden></p>
+                </section>
+            </div>
+            <p class="status" id="status" role="status"><span class="dot"></span><span id="status-text">Loading vehicle positions…</span></p>
+        </div>
+    </div>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script type="module" src="app.js"></script>
 </body>
-</html> 
+</html>
