@@ -144,6 +144,7 @@ The R2 archive starts on 2026-11-13 at 12:38 UTC. Earlier recordings exist only 
 
 - Whenever recording is down, `/api/freshness` answers 503, the live map is empty and `zet-nightly` exits with status 1 because yesterday has no data. All three are expected.
 - From 30 December 17:35 UTC, snapshots are 15 s apart instead of 10 (see the open question on how often to ask).
+- ZET answers 429 to the Cloudflare collector too, and the collector slows down as designed. Snapshots were 20 to 30 s apart on 30 December 19:42 to 21:42 UTC, and 53 to 120 s apart on 31 December from 06:15 UTC (still 107 s at 09:28 UTC). Dwell and stop times from those hours are much coarser.
 - 8–11, 14 and 15 December were processed late, on 30 December, after runs had been killed for running out of memory. The job now runs each step in its own process.
 - 2 to 25 December all have current lane and signal tags and street pieces, since 30 December. Earlier days have neither.
 - Days processed before trams and buses were counted apart show only the total in the vehicle count graph, and those processed before lines were measured by the hour show whole days in the lines table. The nightly job reprocesses those within its look-back when it has room.

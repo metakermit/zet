@@ -66,6 +66,14 @@ test('the archive gives the snapshot before the one served, across a full hour',
     assert.equal((await find(served))[0].position.latitude, 45.82);
 });
 
+test('snapshots two minutes apart, the collector\'s slowest pace, still count', async () => {
+    const first = [vehicle('a', 45.8, T)], second = [vehicle('a', 45.805, T + 120)];
+    const load = withPrevious(sequence(first, second));
+    await load();
+    assert.deepEqual(previous(await load()), [45.8]);
+    assert.deepEqual(await earlierInArchive(fakeArchive([[T + 2, first], [T + 122, second]]), decode)(second), first);
+});
+
 test('the archive gives nothing after a gap in the recording', async () => {
     const served = [vehicle('a', 45.83, T)];
     assert.equal(await earlierInArchive(fakeArchive([[T - 300, [vehicle('a', 45.8, T - 302)]], [T + 2, served]]), decode)(served), null);
