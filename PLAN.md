@@ -127,7 +127,7 @@ Update this section when something here changes; it is where to look before pick
 
 **Not built:** Postgres + PostGIS tables, and 15-minute resolution in the dashboard (it shows hours; the bins are computed).
 
-**Frontend:** both pages follow the City of Zagreb visual identity (`public/styles.css`) and work on a phone. The live map doesn't link to `/analytics`, which isn't publicly announced yet; add the link in `public/index.html` when it is. Open points: permission to show the City of Zagreb and ZET logos, and the font (Archivo stands in for the city's EXAT, which needs a licence). The design also had a destination, next stops and lateness for each vehicle, and a search by stop; these need the timetable joined to the live feed (`/api/vehicles` has only line, trip, position and time), so they aren't built.
+**Frontend:** both pages follow the City of Zagreb visual identity (`public/styles.css`) and work on a phone. The live map doesn't link to `/analytics`, which isn't publicly announced yet; add the link in `public/index.html` when it is. Open points: permission to show the City of Zagreb and ZET logos, and the font (Archivo stands in for the city's EXAT, which needs a licence). The design also had a destination, next stops and lateness for each vehicle, and a search by stop; these need the timetable joined to the live feed (`/api/vehicles` has only line, trip, position and time), so they aren't built. Vehicles glide in a straight line between two reported positions; following the route's shape round corners would need the shapes in the web service.
 
 ### Known data gaps
 
