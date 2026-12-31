@@ -1,8 +1,11 @@
 // Live map: every vehicle in the feed as a line-number marker, a list of the lines running now,
 // and a card for the vehicle you pick. Positions come from /api/vehicles.
+import { createMotion } from './vehicle-motion.js';
+
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const phone = matchMedia('(max-width: 700px)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 
 const map = L.map('map', { zoomControl: false }).setView([45.8150, 15.9819], 13);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -16,6 +19,7 @@ let vehicles = [];
 let lastOk = null; // time of the last answer from the server
 let failed = false;
 const markers = new Map(); // id -> marker
+const motion = createMotion(); // where each marker is drawn between two reports
 const tracks = new Map(); // id -> { lat, lon, heading }
 
 const labelOf = (v) => String(v.trip?.routeId || v.label || v.vehicleId || '?');
@@ -81,7 +85,7 @@ function renderMarkers() {
         const heading = track(v);
         const selected = v.id === state.selected;
         const key = `${v.type} ${labelOf(v)} ${selected} ${heading == null ? '' : Math.round(heading / 10)}`;
-        const position = [v.position.latitude, v.position.longitude];
+        const position = motion.report(v.id, [v.position.latitude, v.position.longitude], performance.now(), !reducedMotion.matches);
         let marker = markers.get(v.id);
         if (!marker) {
             marker = L.marker(position, { icon: icon(v, heading, selected), keyboard: true });
@@ -106,9 +110,28 @@ function renderMarkers() {
             marker.remove();
             markers.delete(id);
             tracks.delete(id);
+            motion.forget(id);
         }
     }
 }
+
+// Leaflet animates the markers itself while zooming, so leave them alone until it's done.
+let zooming = false;
+map.on('zoomstart', () => { zooming = true; });
+map.on('zoomend', () => { zooming = false; });
+
+// Markers sit on whole pixels, so 20 steps a second look as smooth as 60. The browser stops
+// calling this in a hidden tab; positions depend on time only, so they are right on return.
+const STEP_MS = 50;
+let lastStep = -Infinity;
+function animate(now) {
+    if (!zooming && now - lastStep >= STEP_MS) {
+        lastStep = now;
+        for (const [id, position] of motion.moving(performance.now())) markers.get(id)?.setLatLng(position);
+    }
+    requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
 
 function renderLines() {
     const counts = new Map(); // label -> { type, n }
