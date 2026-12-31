@@ -327,7 +327,8 @@ function renderTotals(rows) {
     $('t-lost').textContent = fmtHours(t[LOST] / dayCount / 3600);
     $('hero-what').textContent = heroWhat();
     $('t-trav').textContent = Math.round(t[N] / dayCount).toLocaleString('en');
-    const km = chosenLine() ? summary.routes.find((r) => r.name === chosenLine())?.km ?? 0 : summary.km_driven;
+    // Of the same rides as the segments driven, so it follows every filter; rides with gaps in recording aren't in it.
+    const km = rows.reduce((sum, r) => sum + (r.s[N] * r.f.properties.length_m) / 1000, 0);
     $('t-km').textContent = Math.round(km / dayCount).toLocaleString('en');
     $('split').innerHTML = splitSpans(t);
     $('split').setAttribute('role', 'img');
@@ -409,14 +410,15 @@ function renderLanes() {
 }
 
 const VEHICLE_TYPES = [
-    { key: 'trams', name: 'Trams', color: 'var(--tram)' },
-    { key: 'buses', name: 'Buses', color: 'var(--bus)' },
+    { key: 'trams', mode: 'tram', name: 'Trams', color: 'var(--tram)' },
+    { key: 'buses', mode: 'bus', name: 'Buses', color: 'var(--bus)' },
 ];
 
 function renderVehicles() {
     // Days processed before trams and buses were counted apart have only the total.
     const typed = summary.vehicles_per_minute.filter((d) => d.trams != null);
-    const series = typed.length ? VEHICLE_TYPES : [{ key: 'vehicles', name: 'Vehicles', color: 'var(--running)' }];
+    const mode = $('mode').value;
+    const series = typed.length ? VEHICLE_TYPES.filter((s) => mode === 'all' || s.mode === mode) : [{ key: 'vehicles', name: 'Vehicles', color: 'var(--running)' }];
     // t is minutes since the service date's midnight, so service after midnight continues past 24:00.
     const data = typed.length ? typed : summary.vehicles_per_minute;
     const untyped = range.without_vehicle_types ?? []; // missing from an older API, as in a pull request preview
@@ -439,6 +441,13 @@ function renderVehicles() {
     const y = (v) => padT + (1 - v / yMax) * (H - padT - padB);
     // Break the line where minutes are missing (no service or no data) instead of bridging the gap.
     const path = (key) => data.map((d, i) => `${i && d.t - data[i - 1].t <= 5 ? 'L' : 'M'}${x(d.t).toFixed(1)},${y(d[key]).toFixed(1)}`).join('');
+    // The whole day is drawn; a veil makes the hours outside the chosen ones paler, as in the time lost by hour.
+    const veils = [];
+    for (let h = Math.floor(t0 / 60); h * 60 < t1; h++) {
+        if (inHours(h % 24)) continue;
+        const left = x(Math.max(t0, h * 60)), right = x(Math.min(t1, (h + 1) * 60));
+        veils.push(`<rect x="${left.toFixed(1)}" y="0" width="${(right - left).toFixed(1)}" height="${H - padB - 1}" fill="#FFFFFF" opacity="0.7" shape-rendering="crispEdges"/>`);
+    }
     const ticks = [0, yMax / 2, yMax];
     const hourTicks = [];
     for (let h = Math.ceil(t0 / 60); h * 60 <= t1; h += Math.max(1, Math.ceil((t1 - t0) / 60 / 6))) hourTicks.push(h);
@@ -447,6 +456,7 @@ function renderVehicles() {
             <text x="${padL - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--ink-2)">${v}</text>`).join('')}
         ${hourTicks.map((h) => `<text x="${x(h * 60)}" y="${H - 4}" text-anchor="middle" fill="var(--ink-2)">${hh(h % 24)}</text>`).join('')}
         ${series.map((s) => `<path d="${path(s.key)}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linejoin="round"/>`).join('')}
+        ${veils.join('')}
         <line id="vpm-x" y1="${padT}" y2="${H - padB}" stroke="var(--border)" visibility="hidden"/>
         ${series.map((s) => `<circle class="vpm-dot" r="5" fill="${s.color}" stroke="#FFFFFF" stroke-width="2" visibility="hidden"/>`).join('')}
     </svg><div class="tip" id="vpm-tip" hidden></div>`;
@@ -499,6 +509,10 @@ const ROUTE_CELL = {
 let routeSort = { key: 'lost_h', dir: -1 };
 function renderRoutes() {
     const mode = $('mode').value;
+    // The daily figures per line aren't split by hour or lanes, so say so when those are chosen.
+    $('routes-scope').textContent = `${hoursChosen() && ', all hours'}${$('lanes').value === 'all' ? '' : ', all lane types'}`;
+    $('routes-note').hidden = !streetsView();
+    $('routes-note').textContent = streetsView() ? "Time lost per line is measured from stop to stop, so it doesn't add up to the street figures above." : '';
     const rows = summary.routes
         .filter((r) => (mode === 'all' || r.type === mode) && (!chosenLine() || r.name === chosenLine()))
         .map((r) => ({
@@ -549,6 +563,7 @@ function renderQuality() {
         ['Timetable version', esc(summary.static_feed_version)],
         ['Method version', esc(summary.method_version)],
     ];
+    $('quality-scope').textContent = dayCount > 1 ? `, total for all ${dayCount} days` : '';
     $('quality').innerHTML = rows.map(([name, value]) => `<div><dt>${name}</dt><dd>${value}</dd></div>`).join('');
     const piece = streetsView() ? 'piece' : 'segment';
     $('quality-note').innerHTML = `Only runs with no gap over 60 s between positions are shown.
@@ -584,6 +599,7 @@ function render() {
     renderTotals(rows);
     renderHours();
     renderLanes();
+    renderVehicles();
     renderRoutes();
     renderSelection();
     renderFilterSummary();
@@ -664,7 +680,6 @@ async function load() {
         if (summary) {
             document.body.classList.remove('no-data');
             fillLines();
-            renderVehicles();
             renderQuality();
             render();
         } else showEmpty('No data for this selection.');
