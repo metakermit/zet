@@ -1,25 +1,25 @@
 /* From/to date picker (date-range.js). Colours come from the page's variables. */
 .date-range {
-    position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 308px; max-width: calc(100vw - 16px);
-    padding: 12px; border: 1px solid var(--axis, #c3c2b7); border-radius: 8px; background: #fff; color: var(--ink, #0b0b0b);
-    box-shadow: 0 6px 24px rgba(0, 0, 0, .18); font-size: 13px;
+    position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 336px; max-width: calc(100vw - 16px);
+    padding: 12px; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--ink);
+    box-shadow: var(--shadow); font-size: 15px;
 }
 .date-range button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
-.date-range button:focus-visible { outline: 2px solid var(--ink, #0b0b0b); outline-offset: 1px; }
+.date-range button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .dr-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
 .dr-month { font-weight: 600; }
-.date-range .dr-nav { width: 40px; height: 40px; font-size: 20px; border-radius: 6px; }
+.date-range .dr-nav { width: 44px; height: 44px; font-size: 20px; border-radius: 4px; }
 .date-range .dr-nav:disabled { opacity: .3; cursor: default; }
-.date-range table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
-.date-range table th { padding: 4px 0; border: 0; text-align: center; font-weight: 500; color: var(--ink-2, #52514e); cursor: default; }
+.date-range table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 15px; }
+.date-range table th { padding: 4px 0; border: 0; text-align: center; font-weight: 500; color: var(--ink-2); cursor: default; }
 .date-range table td { padding: 1px 0; border: 0; text-align: center; }
-.date-range td button { width: 100%; height: 38px; padding: 0; border-radius: 6px; font-variant-numeric: tabular-nums; }
-.date-range td button:not([aria-disabled=true]):hover { box-shadow: inset 0 0 0 1px var(--ink, #0b0b0b); }
-.date-range td button[aria-disabled=true] { color: #6f6d68; cursor: not-allowed; }
+.date-range td button { width: 100%; height: 44px; padding: 0; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.date-range td button:not([aria-disabled=true]):hover { box-shadow: inset 0 0 0 1px var(--ink); }
+.date-range td button[aria-disabled=true] { color: #63676E; cursor: not-allowed; }
 .date-range td .dr-gap { text-decoration: line-through; }
-.date-range .dr-in button { background: #dbe8fa; border-radius: 0; }
-.date-range .dr-end button { background: var(--seq-4, #1c5cab); color: #fff; border-radius: 6px; }
-.date-range p { margin: 8px 0 0; line-height: 1.4; color: var(--ink-2, #52514e); font-size: 12.5px; }
+.date-range .dr-in button { background: var(--tint); border-radius: 0; }
+.date-range .dr-end button { background: var(--blue); color: #fff; border-radius: 4px; }
+.date-range p { margin: 8px 0 0; line-height: 1.4; color: var(--ink-2); font-size: 14px; }
 .date-range .dr-key { margin-top: 4px; }
-.date-button { font: inherit; font-size: 13px; padding: 4px 10px; min-width: 170px; text-align: left; border: 1px solid var(--axis, #c3c2b7); border-radius: 6px; background: #fff; color: var(--ink, #0b0b0b); cursor: pointer; }
-.date-button::after { content: '▾'; float: right; margin-left: 10px; color: var(--ink-2, #52514e); }
+.date-button { text-align: left; white-space: nowrap; }
+.date-button::after { content: '▾'; float: right; margin-left: 10px; color: var(--ink-2); }
