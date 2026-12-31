@@ -1,10 +1,11 @@
 // Moves vehicles smoothly between reported positions. No map code here, so it can be tested in Node.
 
-// About as long as the collector waits between two snapshots, so a vehicle arrives when its next
-// position is due. The price is that it is drawn up to this far behind the newest report.
+// How long the collector waits between two snapshots at its normal pace, so a vehicle arrives when
+// its next position is due. When snapshots come further apart, vehicles get there quicker than in
+// reality and then stand still: better than being drawn minutes behind the newest report.
 export const GLIDE_MS = 15000;
 // Further than this between two reports means a gap in the data: place the vehicle, don't fly it.
-export const MAX_GLIDE_M = 600;
+export const MAX_GLIDE_M = 1000;
 
 const metres = ([lat1, lon1], [lat2, lon2]) => Math.hypot((lat2 - lat1) * 111200, (lon2 - lon1) * 77600);
 

@@ -3,8 +3,9 @@
 
 import { gunzipSync } from 'zlib';
 
-// Snapshots come about every 15 s. An older one than this would show made-up movement.
-export const MAX_GAP_S = 60;
+// Snapshots come every 15 s at best, and up to 2 minutes apart while the collector goes slower
+// because ZET answered 429 (maxPaceMs in polite-feed.js). Anything older is a gap in the recording.
+export const MAX_GAP_S = 180;
 // The positions matter more than the effect: don't keep a visitor waiting for it.
 const MAX_WAIT_MS = 2000;
 // With visitors around, memory does the job. This bounds the reads if it can't, say on odd timestamps.
