@@ -472,6 +472,13 @@ def line_hours(trav, cross, km, hw):
     return out
 
 
+def traversals_by_hour(trav):
+    """{hour: [without a gap in recording, all]}. Only the former count towards time lost, so it is too low
+    in hours when snapshots were far apart."""
+    g = trav.groupby("hour")["good"].agg(["sum", "size"])
+    return {int(h): [int(good), int(n)] for h, good, n in g.itertuples()}
+
+
 def headway_cv(cross, routes):
     """Coefficient of variation of gaps between consecutive vehicles, per route and local hour."""
     c = cross.sort_values("cross_ts")
@@ -652,6 +659,7 @@ def write_outputs(store, out, service_date, static, pings, coverage, trav, cross
         "coverage": {**coverage, **stats},
         "traversals": len(trav),
         "traversals_good": int(trav["good"].sum()),
+        "traversals_by_hour": traversals_by_hour(trav),
         "segments_observed": int(trav["segment_id"].nunique()),
         "free_flow": {"segments": len(ff), "min_samples": min_samples, "window_days_found": ff_days},
         "km_driven": round(float(km["metres"].sum()) / 1000, 1),

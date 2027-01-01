@@ -43,6 +43,7 @@
         }
         .period { margin: 0; font-size: 15px; line-height: 1.4; color: var(--ink-2); }
         .period strong { color: var(--ink); }
+        .sparse { padding-left: 12px; border-left: 4px solid var(--ink); color: var(--ink); }
         .loading .results { opacity: 0.45; }
         /* Nothing to show: keep the map and the message, drop the empty cards. */
         .no-data .side-hero, .no-data .grid3, .no-data .results > .card, .no-data .legend { display: none; }
@@ -323,6 +324,7 @@
                 </div>
         </details>
         <p class="period" id="period" role="status"></p>
+        <p class="period sparse" id="sparse" role="status" hidden></p>
     </section>
 
     <div class="results">

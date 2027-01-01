@@ -10,6 +10,15 @@ const SUMMARY_CONCURRENCY = 8; // 0.2 MB each
 const FETCH_CONCURRENCY = 2; // a day's GeoJSON is a few MB; the web service has 512 MB
 const PARTIAL_DAY_SHARE = 0.7; // fewer snapshots than this share of the range's median: incomplete day
 
+const SPARSE_HOUR_SHARE = 0.5; // fewer rides counted than this share: time lost in that hour is far too low
+const SPARSE_HOUR_RIDES = 50; // in hours with fewer rides the share says little
+
+// Hours of the day in which most rides were left out, because snapshots came too far apart.
+// Empty for days processed before rides were counted by the hour.
+const sparseHours = (summary) => Object.entries(summary.traversals_by_hour ?? {})
+    .filter(([, [good, all]]) => all >= SPARSE_HOUR_RIDES && good < SPARSE_HOUR_SHARE * all)
+    .map(([hour]) => +hour).sort((a, b) => a - b);
+
 const median = (values) => {
     const v = [...values].sort((a, b) => a - b);
     return v.length ? v[Math.floor(v.length / 2)] : 0;
@@ -189,6 +198,7 @@ export async function loadRange({ from, to, types = DAY_TYPES, available, getJso
         without_vehicle_types: included.filter((d) => d.summary.vehicles_per_minute.some((m) => m.trams == null)).map((d) => d.day),
         // Processed before lines had figures per hour.
         without_line_hours: included.filter((d) => d.summary.routes.some((r) => !r.hours)).map((d) => d.day),
+        sparse: included.map((d) => ({ day: d.day, hours: sparseHours(d.summary) })).filter((d) => d.hours.length),
         partial: included.filter((d) => d.summary.coverage.snapshots < PARTIAL_DAY_SHARE * typical).map((d) => d.day),
     };
     if (!included.length) return { range, summary: null, segments: { type: 'FeatureCollection', features: [] } };

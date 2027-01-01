@@ -8,6 +8,7 @@ gets a turn; the rest of the limit goes to older missing days, oldest first,
 because each day's free-flow baseline uses the days before it. Room left after
 that goes to days processed before their feed had its current lane and signal tags
 or street pieces, or before trams and buses were counted apart and lines by the hour,
+or that left out many rides before those were counted by the hour,
 oldest first for the same reason. Exits with
 status 1 if a day failed or yesterday has no data, so Render sends its
 cron-failure notification.
@@ -44,9 +45,13 @@ def missing_days(store, yesterday, look_back):
     return [d for d in days if d not in done]
 
 
+COUNTED_SHARE = 0.8  # usually about 0.91 of rides between stops have no gap in recording
+
+
 def outdated_days(store, yesterday, look_back):
     """Days processed without the OpenStreetMap tags or street pieces that their feed has by now, with older ones,
-    or without separate counts of trams and buses or figures per line and hour; oldest first."""
+    or without separate counts of trams and buses or figures per line and hour; oldest first.
+    Days that left out many rides also need the count by hour, for the dashboard's warning."""
     rules = {m[1]: json.loads(store.get(k)).get("rules") for k in store.list("gtfs/") if (m := re.fullmatch(r"gtfs/([^/]+)/osm_tags\.json", k))}
     pieces_of = functools.cache(lambda feed: pieces.current_method(store, feed))
     oldest, newest = f"{yesterday - timedelta(days=look_back - 1):%Y-%m-%d}", f"{yesterday:%Y-%m-%d}"
@@ -61,7 +66,9 @@ def outdated_days(store, yesterday, look_back):
         method = pieces_of(feed)
         one_count = any("trams" not in m for m in summary.get("vehicles_per_minute", []))
         no_line_hours = any("hours" not in r for r in summary.get("routes", []))
-        if old_tags or one_count or no_line_hours or (method and (summary.get("streets") or {}).get("method_version") != method):
+        uncounted = "traversals_by_hour" not in summary and \
+            summary.get("traversals_good", 0) < COUNTED_SHARE * summary.get("traversals", 0)
+        if uncounted or old_tags or one_count or no_line_hours or (method and (summary.get("streets") or {}).get("method_version") != method):
             days.append(m[1])
     return sorted(days)
 
