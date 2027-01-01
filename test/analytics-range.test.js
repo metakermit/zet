@@ -96,6 +96,14 @@ test('loadRange adds up figures per line and hour over the days that have them',
     assert.deepEqual(r.range.without_line_hours, ['2026-12-23']);
 });
 
+test('loadRange names the hours in which most rides were left out', async () => {
+    const day = (traversals_by_hour) => [summary({ traversals_by_hour }), geo()];
+    const r = await loadRange({ from: '2026-12-21', to: '2026-12-23', ...archive({
+        '2026-12-21': day({ 10: [10, 100], 7: [49, 100], 8: [50, 100], 3: [0, 49] }), '2026-12-22': day({ 8: [90, 100] }), '2026-12-23': day(),
+    }) });
+    assert.deepEqual(r.range.sparse, [{ day: '2026-12-21', hours: [7, 10] }]);
+});
+
 test('loadRange with holidays only, and with nothing', async () => {
     const holiday = await loadRange({ from: '2026-12-21', to: '2026-12-28', types: ['holiday'], ...archive(DAYS) });
     assert.deepEqual(holiday.range.included, [{ day: '2026-12-25', type: 'holiday', holiday: 'Christmas Day' }]);

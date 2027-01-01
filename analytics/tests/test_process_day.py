@@ -13,7 +13,7 @@ import pytest
 import shapely
 
 from analytics.geo import DenseShape
-from analytics.process_day import crossings, line_hours, pick_crossings, project_trip, service_day_origin, split_by_hour, split_time, vehicles_per_minute
+from analytics.process_day import crossings, line_hours, pick_crossings, project_trip, service_day_origin, split_by_hour, split_time, traversals_by_hour, vehicles_per_minute
 
 STEP = 2.0  # DenseShape samples every 2 m, so distances are only that precise
 NAN = np.nan
@@ -210,3 +210,8 @@ def test_line_hours_counts_a_trip_once():
         9: [1, 1, 0, 10, 5, 0, 0, 0, 10, 5],
         10: [0, 1, 0, 40, 20, 0, 0, 0, 0, 0],
     }}
+
+
+def test_traversals_by_hour():
+    trav = pd.DataFrame({"hour": [8, 8, 9], "good": [True, False, False]})
+    assert traversals_by_hour(trav) == {8: [1, 2], 9: [0, 1]}

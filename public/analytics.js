@@ -629,6 +629,7 @@ function render() {
     renderVehicles();
     renderRoutes();
     renderSelection();
+    renderSparse();
     renderFilterSummary();
 }
 
@@ -650,7 +651,27 @@ function renderPeriod() {
     $('period').innerHTML = notes.join(' ');
 }
 
+// Consecutive hours as spans: [7, 8, 10] is "07:00–09:00, 10:00–11:00".
+function hourSpans(hours) {
+    const spans = [];
+    for (const h of hours) {
+        if (spans.length && spans.at(-1)[1] === h) spans.at(-1)[1] = h + 1;
+        else spans.push([h, h + 1]);
+    }
+    return spans.map(([a, b]) => `${hh(a)}–${hh(b)}`).join(', ');
+}
+
+// Warn about the chosen hours in which most rides weren't counted, so that they don't look like good ones.
+function renderSparse() {
+    const days = (range?.sparse ?? []).map((d) => ({ ...d, hours: d.hours.filter(inHours) })).filter((d) => d.hours.length);
+    const shown = days.slice(-3).reverse(), more = days.length - shown.length;
+    $('sparse').hidden = !days.length;
+    $('sparse').innerHTML = days.length ? `<strong>Time lost is too low here.</strong> Recording was slow, so most rides aren't counted on
+        ${shown.map((d) => `${fmtDay(d.day)} (${hourSpans(d.hours)})`).join('; ')}${more ? ` and ${more} more ${more === 1 ? 'day' : 'days'}` : ''}.` : '';
+}
+
 function showEmpty(message) {
+    $('sparse').hidden = true;
     document.body.classList.add('no-data');
     features = [];
     ranked = [];
